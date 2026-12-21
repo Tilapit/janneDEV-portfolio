@@ -9,6 +9,7 @@ const schibsted = Schibsted_Grotesk({
 });
 
 const title = "Janne Lappi";
+const siteUrl = "https://janne-dev-portfolio.vercel.app";
 const description =
   "Product Development at Mindy. Information and Service Management and Computer Science at Aalto. Head of Finance at VES.";
 const ogImage = {
@@ -20,9 +21,13 @@ const ogImage = {
 export const metadata: Metadata = {
   title,
   description,
-  metadataBase: new URL("https://janne-dev-portfolio.vercel.app"),
+  applicationName: title,
+  metadataBase: new URL(siteUrl),
+  alternates: { canonical: "/" },
   openGraph: {
     title,
+    siteName: title,
+    url: "/",
     description,
     type: "website",
     locale: "en_GB",
@@ -36,6 +41,14 @@ export const metadata: Metadata = {
   },
 };
 
+const siteSchema = {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  name: title,
+  alternateName: ["Janne Lappi portfolio", "janneDEV"],
+  url: `${siteUrl}/`,
+};
+
 export const viewport: Viewport = {
   themeColor: "#0A0A0A",
 };
@@ -47,7 +60,14 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className={schibsted.className}>{children}</body>
+      <body className={schibsted.className}>
+        {children}
+        {/* Tells search engines what to call the site, instead of the host's name. */}
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(siteSchema) }}
+        />
+      </body>
     </html>
   );
 }

@@ -31,6 +31,10 @@ const LETTER_H = 9; // metres
 const LETTER_Z = -34;
 const RIPPLE_SIZE = 96; // metres covered by the ripple simulation
 const SIM_STEP = 1 / 60;
+const TIME_SCALE = 0.85;
+// The sea always opens on the same moment, the one the posters were taken at,
+// so the still image hands over to the live water without a jump.
+const START_TIME = 11.5;
 const CAM_H = 3.4; // eye height above the mean waterline, clear of the crests
 
 /** Outlines for a grotesk J and L, one unit tall. */
@@ -113,6 +117,15 @@ type Floater = {
   pitch: number;
   pitchV: number;
   lastY: number;
+  // Where the hull actually is: it follows the water with the lag of
+  // something that weighs tons, which is what makes the motion smooth.
+  settled: boolean;
+  y: number;
+  yV: number;
+  rz: number;
+  rzV: number;
+  rx: number;
+  rxV: number;
 };
 
 export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandle {
@@ -220,6 +233,13 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       pitch: 0,
       pitchV: 0,
       lastY: 0,
+      settled: false,
+      y: 0,
+      yV: 0,
+      rz: 0,
+      rzV: 0,
+      rx: 0,
+      rxV: 0,
     });
   };
   addLetter(shapes.j, shapes.jMin, jW, 0);
@@ -392,6 +412,9 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     uRippleRect: { value: rippleRect },
     uRippleTexel: { value: 1 / simRes },
     uRippleOn: { value: 1 },
+    uHull: { value: [new THREE.Vector4(), new THREE.Vector4()] },
+    uHullYaw: { value: new THREE.Vector2(1, 0) },
+    uHullWork: { value: [0, 0] },
   };
 
   const water = new THREE.Mesh(
@@ -550,22 +573,30 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
 
   // ----- Frame -----
-  let time = 0;
+  let time = START_TIME;
   let simClock = 0;
   const tmp = new THREE.Vector3();
 
+  // Critically damped follower: approaches its target without overshoot.
+  const follow = (value: number, velocity: number, target: number, rate: number, dt: number) => {
+    velocity += (rate * rate * (target - value) - 2 * rate * velocity) * dt;
+    return [value + velocity * dt, velocity] as const;
+  };
+
   const stepLetters = (dt: number) => {
-    const px = pair.position.x;
-    const pz = pair.position.z;
+    const yaw = -0.3 - scrollP * 0.45;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
     let slot = 2;
-    for (const f of floaters) {
-      const x = px + f.x;
+    floaters.forEach((f, index) => {
+      const x = pair.position.x + cosY * f.x;
+      const z = pair.position.z - sinY * f.x;
       const span = f.halfW;
-      const h = swellHeight(x, pz, time);
-      const hl = swellHeight(x - span, pz, time);
-      const hr = swellHeight(x + span, pz, time);
+      const h = swellHeight(x, z, time);
+      const hl = swellHeight(x - span, z, time);
+      const hr = swellHeight(x + span, z, time);
       const dhx = (hr - hl) / (2 * span);
-      const dhz = (swellHeight(x, pz + 2, time) - swellHeight(x, pz - 2, time)) / 4;
+      const dhz = (swellHeight(x, z + 2, time) - swellHeight(x, z - 2, time)) / 4;
 
       // Damped springs carry whatever the cursor waves added.
       const step = (v: number, vel: number, k: number, c: number) => {
@@ -579,28 +610,52 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       f.roll = THREE.MathUtils.clamp(f.roll, -0.12, 0.12);
       f.pitch = THREE.MathUtils.clamp(f.pitch, -0.1, 0.1);
 
-      // Ride on top of the water under the whole letter, so that a crest
-      // never swallows the foot of the L.
-      const top = Math.max(h, hl, hr);
-      const y = h + (top - h) * 0.7 + f.heave;
+      // Aim to ride on top of the water under the whole letter, so that a
+      // crest does not swallow the foot of the L. A smooth maximum, because
+      // a hard one would jerk each time the highest point changes side.
+      const k = 2.5;
+      const top = Math.log(Math.exp(k * h) + Math.exp(k * hl) + Math.exp(k * hr)) / k - Math.log(3) / k;
+      const targetY = h + (top - h) * 0.8;
+      const targetRz = Math.atan(dhx) * 0.6 + 0.012 * Math.sin(time * 0.31 + f.x);
+      const targetRx = -Math.atan(dhz) * 0.7 + 0.01 * Math.sin(time * 0.27 + f.x * 2);
+      if (!f.settled || dt === 0) {
+        f.settled = true;
+        f.y = targetY;
+        f.rz = targetRz;
+        f.rx = targetRx;
+        f.yV = f.rzV = f.rxV = 0;
+      } else {
+        [f.y, f.yV] = follow(f.y, f.yV, targetY, 3.2, dt);
+        [f.rz, f.rzV] = follow(f.rz, f.rzV, targetRz, 2.4, dt);
+        [f.rx, f.rxV] = follow(f.rx, f.rxV, targetRx, 2.4, dt);
+      }
+
+      // Sit a little into the water rather than on it.
+      const y = f.y + f.heave - 0.4;
       f.body.position.y = y;
-      f.body.rotation.z = Math.atan(dhx) * 0.6 + f.roll + 0.012 * Math.sin(time * 0.31 + f.x);
-      f.body.rotation.x = -Math.atan(dhz) * 0.7 + f.pitch + 0.01 * Math.sin(time * 0.27 + f.x * 2);
+      f.body.rotation.z = f.rz + f.roll;
+      f.body.rotation.x = f.rx + f.pitch;
+
+      // Where the hull meets the water, for the foam around it.
+      waterUniforms.uHull.value[index].set(x, z, f.halfW, 0.1 * LETTER_H);
 
       // A letter that moves against the water sends out its own rings.
-      const rel = dt > 0 ? (y - f.lastY) / dt - (h - swellHeight(x, pz, time - dt)) / Math.max(dt, 1e-3) : 0;
+      const rel = dt > 0 ? (y - f.lastY) / dt - (h - swellHeight(x, z, time - dt)) / dt : 0;
       f.lastY = y;
       const u = (x - rippleRect.x) * rippleRect.z + 0.5;
-      const v = (pz - rippleRect.y) * rippleRect.w + 0.5;
+      const v = (z - rippleRect.y) * rippleRect.w + 0.5;
       const reach = (f.halfW * 0.8) / RIPPLE_SIZE;
-      simUniforms.uSeg.value[slot].set(u - reach, v, u + reach, v);
+      simUniforms.uSeg.value[slot].set(u - reach * cosY, v + reach * sinY, u + reach * cosY, v - reach * sinY);
       simUniforms.uDrop.value[slot].set(
         1.1 / RIPPLE_SIZE,
         THREE.MathUtils.clamp(-rel * 0.012 + 0.0016 * Math.sin(time * 1.7 + f.x), -0.03, 0.03)
       );
+      // How hard the water is working against the hull: drives the foam.
+      waterUniforms.uHullWork.value[index] = THREE.MathUtils.clamp(Math.abs(rel) * 0.9, 0, 1);
       slot++;
-    }
-    pair.rotation.y = -0.3 - scrollP * 0.45;
+    });
+    waterUniforms.uHullYaw.value.set(cosY, sinY);
+    pair.rotation.y = yaw;
   };
 
   const stepSim = () => {
@@ -628,7 +683,8 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   let camX = 0;
   let camY = 0;
   const draw = (dt: number) => {
-    time += dt;
+    // Slightly slower than life: big water reads as bigger, and calmer.
+    time += dt * TIME_SCALE;
     waterUniforms.uTime.value = time;
     skyUniforms.uCloudTime.value = time;
     drawWaves(time);
@@ -637,11 +693,13 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     camX += (pointer.x * 0.5 - camX) * Math.min(1, dt * 1.5);
     camY += (pointer.y * 0.12 - camY) * Math.min(1, dt * 1.5);
     // The viewer rides the same swell, a little.
-    const ride = 0.6 * swellHeight(camBase.x, camBase.z, time);
+    const ride = 0.5 * swellHeight(camBase.x, camBase.z, time);
     camera.position.set(camBase.x + camX, camBase.y - scrollP * 0.6 + camY + ride, camBase.z);
     tmp.copy(lookAt);
     tmp.y -= scrollP * 1.4;
     camera.lookAt(tmp);
+    // A slight roll with the slope of the sea under the viewer.
+    camera.rotateZ(0.012 * (swellHeight(camBase.x + 4, camBase.z, time) - swellHeight(camBase.x - 4, camBase.z, time)));
     sky.position.copy(camera.position);
 
     stepLetters(dt);
@@ -734,7 +792,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
 
   const drawStill = () => {
-    time = 11.5;
+    time = START_TIME;
     draw(0);
     if (!ready) {
       ready = true;

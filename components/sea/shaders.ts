@@ -166,6 +166,9 @@ void main() {
   // Horizontal brushing: long streaks that vary quickly up the face.
   float grain = seaNoise(vec2(vO.x * 6.0, vO.y * 1400.0)) * 0.6 + seaNoise(vec2(vO.x * 2.0, vO.y * 420.0 + 7.0)) * 0.4;
   float rough = 0.4 + 0.12 * grain;
+  // The lowest metre is wet: a film of water makes it mirror-smooth.
+  float wet = 1.0 - smoothstep(0.05, 0.15, vO.y + 0.05 * seaNoise(vO.xz * vec2(9.0, 30.0) + 3.0) + 0.02 * seaNoise(vec2(vO.x * 40.0, 1.0)));
+  rough = mix(rough, 0.13, wet);
   vec3 N = normalize(vN + vec3(0.0, (grain - 0.5) * 0.035, 0.0));
 
   float nv = max(dot(N, V), 0.001);
@@ -284,14 +287,25 @@ uniform sampler2D tSlope2;
 uniform sampler2D tSlope3;
 uniform sampler2D tReflect;
 uniform float uRippleTexel;
+uniform vec4 uHull[2]; // centre.xz, half length, half thickness
+uniform vec2 uHullYaw; // cos, sin
+uniform float uHullWork[2];
 ${WATER_COMMON}
 ${NOISE}
 ${SKY}
 
 float glint(vec2 q) {
-  float n = seaNoise(q + vec2(uTime * 1.9, -uTime * 1.3));
-  float m = seaNoise(q * 1.7 - vec2(uTime * 1.1, uTime * 2.3) + 31.0);
-  return pow(n * m * 1.9, 4.0) * 14.0;
+  float n = seaNoise(q + vec2(uTime * 0.9, -uTime * 0.6));
+  float m = seaNoise(q * 1.7 - vec2(uTime * 0.5, uTime * 1.1) + 31.0);
+  return pow(n * m * 1.9, 3.0) * 7.5;
+}
+
+// Distance to a letter's footprint on the water.
+float hullDistance(vec2 w, vec4 hull) {
+  vec2 d = w - hull.xy;
+  vec2 q = vec2(d.x * uHullYaw.x - d.y * uHullYaw.y, d.x * uHullYaw.y + d.y * uHullYaw.x);
+  vec2 e = abs(q) - hull.zw;
+  return length(max(e, 0.0)) + min(max(e.x, e.y), 0.0);
 }
 
 void main() {
@@ -359,7 +373,7 @@ void main() {
   float lv = log2(max(fp, 0.004) * 9.0);
   float lf = floor(lv);
   float gl = mix(glint(p / exp2(lf)), glint(p / exp2(lf + 1.0)), lv - lf);
-  spec *= mix(1.0, gl, clamp(var * 140.0, 0.0, 0.8));
+  spec *= mix(1.0, gl, clamp(var * 140.0, 0.0, 0.65));
   vec3 moon = MOONLIGHT * 0.0075 * min(spec, 4000.0);
 
   // Light scattered back out of the water: cold green in the thin crests
@@ -368,7 +382,9 @@ void main() {
   float back = pow(max(dot(V, -normalize(vec3(uMoon.x, 0.0, uMoon.z))), 0.0), 3.0);
   deep += vec3(0.16, 0.5, 0.52) * 0.011 * back * max(vWorld.y + 0.6, 0.0);
 
-  vec3 col = mix(deep, refl, fres) + moon * (1.0 - obj.a);
+  // Troughs see less of the sky than crests do.
+  float open = mix(0.7, 1.0, smoothstep(-1.6, 0.9, vWorld.y));
+  vec3 col = mix(deep, refl * open, fres) + moon * (1.0 - obj.a);
 
   // Broken water where the crests pinch shut, lit grey by the moon.
   float churn = seaFbm(p * 0.7 + vec2(uTime * 0.1, 0.0)) * 0.6 + seaFbm(p * 4.1 - vec2(0.0, uTime * 0.25)) * 0.4;
@@ -378,6 +394,16 @@ void main() {
   float streak = seaFbm(p * vec2(0.9, 0.22) + vec2(uTime * 0.05, uTime * 0.02));
   foam = max(foam, 0.45 * smoothstep(-0.04, -0.3, a0.z) * smoothstep(0.5, 0.72, streak * 0.6 + churn * 0.5));
   foam *= 1.0 - smoothstep(0.6, 3.5, fp);
+
+  // Water working against the steel: a collar of foam around each letter,
+  // thickest where the hull is moving hardest against the sea.
+  float h0 = hullDistance(vWorld.xz, uHull[0]);
+  float h1 = hullDistance(vWorld.xz, uHull[1]);
+  float hd = min(h0, h1);
+  float work = h0 < h1 ? uHullWork[0] : uHullWork[1];
+  float lace = seaFbm(vWorld.xz * 2.6 + vec2(uTime * 0.35, -uTime * 0.22)) * 0.65 + seaNoise(vWorld.xz * 11.0 - uTime * 0.6) * 0.35;
+  float collar = pow(1.0 - smoothstep(0.0, 0.4 + 1.0 * work, hd), 1.6);
+  foam = max(foam, collar * smoothstep(0.46, 0.7, lace + 0.3 * collar * work) * (0.3 + 0.6 * work));
   vec3 foamCol = MOONLIGHT * (0.03 + 0.11 * max(dot(N, uMoon), 0.0) + 0.035 * back);
   col = mix(col, foamCol, foam * 0.9);
 
