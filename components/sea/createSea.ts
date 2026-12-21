@@ -3,6 +3,8 @@ import {
   bloomDownFragment,
   bloomUpFragment,
   finalFragment,
+  letterFragment,
+  letterVertex,
   simFragment,
   simVertex,
   skyFragment,
@@ -58,34 +60,6 @@ function letterShapes() {
   l.closePath();
 
   return { j, l, jMin: cx - ro, jMax: cx + ro, lMax: 0.56 };
-}
-
-/** Fine horizontal brushing for the metal, as a roughness texture. */
-function brushedTexture() {
-  const size = 256;
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  const ctx = c.getContext("2d");
-  if (!ctx) return null;
-  const img = ctx.createImageData(size, size);
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let y = 0; y < size; y++) {
-    const row = rnd();
-    let run = rnd();
-    for (let x = 0; x < size; x++) {
-      if (rnd() > 0.9) run = rnd();
-      const v = 150 + 70 * (0.6 * row + 0.4 * run) + 16 * rnd();
-      const i = (y * size + x) * 4;
-      img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
-      img.data[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(0.6, 3);
-  return tex;
 }
 
 /** Fan of rings in front of the camera: dense nearby, sparse at the horizon. */
@@ -193,21 +167,19 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
 
   // ----- Letters -----
   // Everything that should appear in the water's mirror image lives in
-  // `world`, lights included, so that it can be flipped as one.
+  // `world`, so that it can be flipped as one.
   const world = new THREE.Group();
   scene.add(world);
 
-  const moonLight = new THREE.DirectionalLight(0xcfdcff, 7);
-  const fill = new THREE.DirectionalLight(0xbfd0ff, 1.25);
-  world.add(moonLight, moonLight.target, fill, fill.target);
-
-  const brushed = brushedTexture();
-  const metal = new THREE.MeshStandardMaterial({
-    color: 0x9c9da0,
-    metalness: 1,
-    roughness: 0.5,
-    roughnessMap: brushed,
-    envMapIntensity: 4,
+  const letterUniforms = {
+    uMoon: { value: moon },
+    uCloudTime: skyUniforms.uCloudTime,
+    uFlip: { value: 1 },
+  };
+  const metal = new THREE.ShaderMaterial({
+    vertexShader: letterVertex,
+    fragmentShader: letterFragment,
+    uniforms: letterUniforms,
   });
 
   const shapes = letterShapes();
@@ -433,32 +405,6 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   water.frustumCulled = false;
   scene.add(water);
 
-  // ----- Image-based light for the metal, taken from the sky itself -----
-  {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new THREE.Mesh(sky.geometry, skyMat);
-    envSky.scale.setScalar(50);
-    envScene.add(envSky);
-    // Faint cool skylight from behind the viewer, so the faces turned
-    // away from the moon still read as brushed metal.
-    const soft = new THREE.Mesh(
-      new THREE.PlaneGeometry(70, 26),
-      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.175, 0.21), side: THREE.DoubleSide })
-    );
-    soft.position.set(-22, 20, 40);
-    soft.lookAt(0, 0, 0);
-    envScene.add(soft);
-    skyUniforms.uGlow.value = 5;
-    // The moon direction is set in layout(); use the wide-screen one here.
-    moon.set(0.05, 0.15, -1).normalize();
-    scene.environment = pmrem.fromScene(envScene, 0.02, 1, 200).texture;
-    skyUniforms.uGlow.value = 1;
-    pmrem.dispose();
-    soft.geometry.dispose();
-    soft.material.dispose();
-  }
-
   // ----- Layout: where the camera and the letters sit for this shape of hero -----
   const lookAt = new THREE.Vector3();
   const camBase = new THREE.Vector3();
@@ -490,10 +436,6 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     // Tall screens: it sits low beside the L, clear of the menu.
     const mx = wide ? halfW * 0.07 : lettersW * 0.5;
     moon.set(mx, d * (wide ? 0.155 : 0.105), -d).normalize();
-    moonLight.position.copy(moon).multiplyScalar(200).add(pair.position);
-    moonLight.target.position.copy(pair.position);
-    fill.position.set(-80, 120, 160).add(pair.position);
-    fill.target.position.copy(pair.position);
 
     rippleRect.x = lettersX * 0.5;
     rippleRect.y = LETTER_Z + 6;
@@ -719,11 +661,13 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     water.visible = false;
     sky.visible = false;
     world.scale.y = -1;
+    letterUniforms.uFlip.value = -1;
     renderer.setRenderTarget(reflTarget);
     renderer.setClearColor(0x000000, 0);
     renderer.clear();
     renderer.render(scene, camera);
     world.scale.y = 1;
+    letterUniforms.uFlip.value = 1;
     water.visible = true;
     sky.visible = true;
 
@@ -837,31 +781,57 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     document.documentElement.addEventListener("pointerleave", onLeave);
   }
 
-  // Compile every shader in the background before the first frame, so the
-  // page does not freeze while the driver builds them.
+  // Start-up, kept off the visitor's back in two steps. First every shader
+  // is compiled in the background. Then each one is used once, a single
+  // program per frame and still under the poster, because a GPU driver
+  // finishes building a program only when it is first drawn with; spread
+  // out like this no frame carries more than one of those builds.
+  const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  const only = (visible: THREE.Object3D) => {
+    for (const o of [sky, world, water]) o.visible = o === visible;
+    renderer.setRenderTarget(sceneTarget);
+    renderer.clear();
+    renderer.render(scene, camera);
+    for (const o of [sky, world, water]) o.visible = true;
+  };
   const warmUp = async () => {
-    const warmScene = new THREE.Scene();
-    const materials = [
-      downMat,
-      upMat,
-      finalMat,
-      simQuad.material as THREE.Material,
-      ...patches.map((patch) => patch.material),
-    ];
-    for (const material of materials) {
+    const offscreen = new THREE.Scene();
+    for (const material of [downMat, upMat, simQuad.material as THREE.Material, ...patches.map((p) => p.material)]) {
       const mesh = new THREE.Mesh(passQuad.geometry, material);
       mesh.frustumCulled = false;
-      warmScene.add(mesh);
+      offscreen.add(mesh);
     }
+    const onscreen = new THREE.Scene();
+    onscreen.add(new THREE.Mesh(passQuad.geometry, finalMat));
     try {
       renderer.setRenderTarget(sceneTarget);
-      const jobs = [renderer.compileAsync(scene, camera), renderer.compileAsync(warmScene, simCam)];
+      const jobs = [renderer.compileAsync(scene, camera), renderer.compileAsync(offscreen, simCam)];
       renderer.setRenderTarget(null);
+      jobs.push(renderer.compileAsync(onscreen, simCam));
       await Promise.race([Promise.all(jobs), new Promise((resolve) => setTimeout(resolve, 5000))]);
     } catch {
-      // Fall through: the shaders then compile on first use, as before.
+      // Fall through: the shaders then compile on first use.
     }
+
+    camera.position.copy(camBase);
+    camera.lookAt(lookAt);
+    sky.position.copy(camera.position);
+    const firstUses: (() => void)[] = [
+      ...patches.map((patch) => () => pass(patch.material, patch.target)),
+      () => stepSim(),
+      () => only(sky),
+      () => only(world),
+      () => only(water),
+      () => develop(),
+    ];
+    for (const use of firstUses) {
+      await nextFrame();
+      if (disposed) return;
+      use();
+    }
+    await nextFrame();
     if (disposed) return;
+
     started = true;
     if (opts.still) drawStill();
     else schedule();
@@ -900,8 +870,6 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       for (const t of [...downs, ...ups]) t.dispose();
       for (const m of [downMat, upMat, finalMat]) m.dispose();
       reflTarget.dispose();
-      brushed?.dispose();
-      scene.environment?.dispose();
       renderer.dispose();
     },
   };

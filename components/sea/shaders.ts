@@ -114,6 +114,80 @@ void main() {
 `;
 
 // ---------------------------------------------------------------------------
+// The letters: brushed steel, lit by the same sky the water mirrors. Reading
+// the sky straight from its formula, instead of from a prefiltered
+// environment map, keeps start-up free of the long shader builds that map
+// needs.
+// ---------------------------------------------------------------------------
+
+export const letterVertex = /* glsl */ `
+varying vec3 vN;
+varying vec3 vW;
+varying vec3 vO;
+void main() {
+  vO = position;
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vW = w.xyz;
+  vN = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * w;
+}
+`;
+
+export const letterFragment = /* glsl */ `
+uniform float uFlip; // -1 while drawing the mirror image in the water
+varying vec3 vN;
+varying vec3 vW;
+varying vec3 vO;
+${NOISE}
+${SKY}
+
+vec3 surround(vec3 r) {
+  r.y *= uFlip;
+  vec3 c = skyColor(vec3(r.x, abs(r.y), r.z), 0.0) * 2.0;
+  // Below the horizon the steel mirrors the sea, which is darker than the sky.
+  c *= mix(0.3, 1.0, smoothstep(-0.1, 0.06, r.y));
+  // Faint cool skylight from behind the viewer, so that the faces turned
+  // away from the moon still read as metal.
+  c += vec3(0.16, 0.175, 0.21) * 0.085 * pow(max(dot(r, normalize(vec3(-0.45, 0.42, 0.79))), 0.0), 3.0);
+  return c * 4.0;
+}
+
+vec3 highlight(vec3 N, vec3 V, vec3 L, vec3 F, float a, float nv) {
+  vec3 H = normalize(V + L);
+  float nh = max(dot(N, H), 0.0);
+  float d = nh * nh * (a * a - 1.0) + 1.0;
+  float D = a * a / (3.14159 * d * d);
+  return F * D * smoothstep(0.0, 0.12, dot(N, L)) / (4.0 * max(nv, 0.25));
+}
+
+void main() {
+  vec3 V = normalize(cameraPosition - vW);
+
+  // Horizontal brushing: long streaks that vary quickly up the face.
+  float grain = seaNoise(vec2(vO.x * 6.0, vO.y * 1400.0)) * 0.6 + seaNoise(vec2(vO.x * 2.0, vO.y * 420.0 + 7.0)) * 0.4;
+  float rough = 0.4 + 0.12 * grain;
+  vec3 N = normalize(vN + vec3(0.0, (grain - 0.5) * 0.035, 0.0));
+
+  float nv = max(dot(N, V), 0.001);
+  vec3 F0 = vec3(0.56, 0.565, 0.58);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - nv, 5.0);
+
+  // A rough mirror sees a blur of its surroundings.
+  vec3 R = reflect(-V, N);
+  vec3 env = mix(surround(R), surround(normalize(R + N * 1.3)), rough);
+
+  float a = rough * rough;
+  vec3 moonDir = vec3(uMoon.x, uMoon.y * uFlip, uMoon.z);
+  vec3 fillDir = normalize(vec3(-0.37, 0.56 * uFlip, 0.74));
+  vec3 col = env * F;
+  col += MOONLIGHT * 7.0 * highlight(N, V, moonDir, F, a, nv);
+  col += vec3(0.75, 0.82, 1.0) * 0.06 * highlight(N, V, fillDir, F, a, nv);
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+// ---------------------------------------------------------------------------
 // Wave patches. One pass per cascade writes two textures:
 //   0: displacement (x, height, z)
 //   1: slope (dh/dx, dh/dz), sideways pinch (divergence), slope squared
