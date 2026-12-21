@@ -73,9 +73,46 @@ a {
   background: var(--bg-hero);
 }
 
-.monolith {
+.sea {
   position: absolute;
   inset: 0;
+  background: var(--bg-hero) url("/images/sea/poster-wide.jpg") center / cover no-repeat;
+}
+
+@media (max-aspect-ratio: 1/1) {
+  .sea {
+    background-image: url("/images/sea/poster-tall.jpg");
+  }
+
+  /* On tall screens the name sits on the moonlit water: darken it there. */
+  .hero-fade {
+    height: 58%;
+    background: linear-gradient(
+      to bottom,
+      rgba(10, 10, 10, 0),
+      rgba(10, 10, 10, .6) 42%,
+      rgba(10, 10, 10, .82) 78%,
+      #0A0A0A
+    );
+  }
+}
+
+.sea canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 1.2s ease;
+}
+
+.sea canvas.is-live {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sea canvas {
+    transition: none;
+  }
 }
 
 .hero .wrap {

@@ -12,9 +12,9 @@ const title = "Janne Lappi";
 const description =
   "Product Development at Mindy. Information and Service Management and Computer Science at Aalto. Head of Finance at VES.";
 const ogImage = {
-  url: "/images/monolith/turn08.jpg",
-  width: 1440,
-  height: 810,
+  url: "/images/sea/poster-wide.jpg",
+  width: 1920,
+  height: 940,
 };
 
 export const metadata: Metadata = {

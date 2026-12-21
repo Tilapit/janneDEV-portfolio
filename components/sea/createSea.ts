@@ -1,0 +1,701 @@
+import * as THREE from "three";
+import {
+  simFragment,
+  simVertex,
+  skyFragment,
+  skyVertex,
+  swellHeight,
+  waterFragment,
+  waterVertex,
+} from "./shaders";
+
+export type SeaOptions = {
+  /** Draw one still frame and never animate. */
+  still: boolean;
+  /** Called once the first frame is on screen. */
+  onReady: () => void;
+  /** Called if the GPU context is lost, so the poster can take over. */
+  onLost: () => void;
+};
+
+export type SeaHandle = { dispose: () => void };
+
+const LETTER_H = 9; // metres
+const LETTER_Z = -34;
+const RIPPLE_SIZE = 96; // metres covered by the ripple simulation
+const SIM_STEP = 1 / 60;
+
+/** Outlines for a grotesk J and L, one unit tall. */
+function letterShapes() {
+  const w = 0.185;
+
+  const j = new THREE.Shape();
+  const cx = 0.2;
+  const cy = 0.3;
+  const ro = 0.3;
+  const ri = ro - w;
+  j.moveTo(cx + ro, 1);
+  j.lineTo(cx + ro, cy);
+  j.absarc(cx, cy, ro, 0, Math.PI, true);
+  j.lineTo(cx - ri, cy);
+  j.absarc(cx, cy, ri, Math.PI, 0, false);
+  j.lineTo(cx + ri, 1);
+  j.closePath();
+
+  const l = new THREE.Shape();
+  l.moveTo(0, 0);
+  l.lineTo(0.56, 0);
+  l.lineTo(0.56, w);
+  l.lineTo(w, w);
+  l.lineTo(w, 1);
+  l.lineTo(0, 1);
+  l.closePath();
+
+  return { j, l, jMin: cx - ro, jMax: cx + ro, lMax: 0.56 };
+}
+
+/** Fine horizontal brushing for the metal, as a roughness texture. */
+function brushedTexture() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  const img = ctx.createImageData(size, size);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let y = 0; y < size; y++) {
+    const row = rnd();
+    let run = rnd();
+    for (let x = 0; x < size; x++) {
+      if (rnd() > 0.9) run = rnd();
+      const v = 150 + 70 * (0.6 * row + 0.4 * run) + 16 * rnd();
+      const i = (y * size + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(0.6, 3);
+  return tex;
+}
+
+/** Fan of rings in front of the camera: dense nearby, sparse at the horizon. */
+function waterGeometry(lowPower: boolean) {
+  const growth = lowPower ? 1.036 : 1.022;
+  const sectors = lowPower ? 140 : 230;
+  const half = THREE.MathUtils.degToRad(60);
+  const radii: number[] = [];
+  for (let r = 1.5; r < 5200; r *= growth) radii.push(r);
+
+  const pos = new Float32Array(radii.length * (sectors + 1) * 3);
+  let p = 0;
+  for (const r of radii) {
+    for (let s = 0; s <= sectors; s++) {
+      const a = -half + (2 * half * s) / sectors;
+      pos[p++] = Math.sin(a) * r;
+      pos[p++] = 0;
+      pos[p++] = -Math.cos(a) * r;
+    }
+  }
+  const idx: number[] = [];
+  const row = sectors + 1;
+  for (let i = 0; i < radii.length - 1; i++) {
+    for (let s = 0; s < sectors; s++) {
+      const a = i * row + s;
+      const b = a + row;
+      idx.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return geo;
+}
+
+type Floater = {
+  body: THREE.Group;
+  x: number; // rest position, relative to the pair
+  halfW: number;
+  // Extra motion from cursor waves, on top of the swell.
+  heave: number;
+  heaveV: number;
+  roll: number;
+  rollV: number;
+  pitch: number;
+  pitchV: number;
+  lastY: number;
+};
+
+export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandle {
+  const host = canvas.parentElement as HTMLElement;
+  const hero = document.getElementById("top") ?? host;
+  const lowPower =
+    window.matchMedia("(pointer: coarse)").matches ||
+    (navigator.hardwareConcurrency ?? 8) <= 4;
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: false,
+    powerPreference: "high-performance",
+  });
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;
+  renderer.setClearColor(0x050505, 1);
+  renderer.autoClear = false;
+
+  const floatTargets =
+    renderer.extensions.has("EXT_color_buffer_float") ||
+    renderer.extensions.has("EXT_color_buffer_half_float");
+
+  const maxDpr = lowPower ? 1.5 : 1.75;
+  let quality = 1;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 30000);
+
+  // ----- Sky -----
+  const moon = new THREE.Vector3();
+  const skyUniforms = { uMoon: { value: moon }, uGlow: { value: 1 } };
+  const skyMat = new THREE.ShaderMaterial({
+    vertexShader: skyVertex,
+    fragmentShader: skyFragment,
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+  });
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), skyMat);
+  sky.scale.setScalar(10000);
+  sky.frustumCulled = false;
+  sky.renderOrder = -1;
+  scene.add(sky);
+
+  // ----- Letters -----
+  // Everything that should appear in the water's mirror image lives in
+  // `world`, lights included, so that it can be flipped as one.
+  const world = new THREE.Group();
+  scene.add(world);
+
+  const moonLight = new THREE.DirectionalLight(0xffa25a, 16);
+  const fill = new THREE.DirectionalLight(0xbfd0ff, 0.08);
+  world.add(moonLight, moonLight.target, fill, fill.target);
+
+  const brushed = brushedTexture();
+  const metal = new THREE.MeshStandardMaterial({
+    color: 0x7d7a76,
+    metalness: 1,
+    roughness: 0.5,
+    roughnessMap: brushed,
+    envMapIntensity: 1,
+  });
+
+  const shapes = letterShapes();
+  const extrude = {
+    depth: 0.2,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.016,
+    bevelSegments: 3,
+    curveSegments: 40,
+  };
+  const pair = new THREE.Group();
+  world.add(pair);
+
+  const gap = 0.15;
+  const jW = shapes.jMax - shapes.jMin;
+  const total = jW + gap + shapes.lMax;
+  const floaters: Floater[] = [];
+  const addLetter = (shape: THREE.Shape, minX: number, width: number, at: number) => {
+    const geo = new THREE.ExtrudeGeometry(shape, extrude);
+    // Centre on its own footprint; sit a little below the waterline.
+    geo.translate(-minX - width / 2, -0.055, -extrude.depth / 2);
+    const mesh = new THREE.Mesh(geo, metal);
+    mesh.scale.setScalar(LETTER_H);
+    const body = new THREE.Group();
+    body.add(mesh);
+    const x = (at + width / 2 - total / 2) * LETTER_H;
+    body.position.set(x, 0, 0);
+    pair.add(body);
+    floaters.push({
+      body,
+      x,
+      halfW: (width / 2) * LETTER_H,
+      heave: 0,
+      heaveV: 0,
+      roll: 0,
+      rollV: 0,
+      pitch: 0,
+      pitchV: 0,
+      lastY: 0,
+    });
+  };
+  addLetter(shapes.j, shapes.jMin, jW, 0);
+  addLetter(shapes.l, 0, shapes.lMax, jW + gap);
+
+  // ----- Ripple simulation -----
+  const simRes = lowPower ? 256 : 512;
+  const makeSimTarget = () =>
+    new THREE.WebGLRenderTarget(simRes, simRes, {
+      type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+    });
+  let simA = makeSimTarget();
+  let simB = makeSimTarget();
+  const simUniforms = {
+    tPrev: { value: simA.texture as THREE.Texture },
+    uTexel: { value: 1 / simRes },
+    // Rings travel at about 3 m/s whatever the grid resolution.
+    uC2: { value: Math.pow((3 * SIM_STEP * simRes) / RIPPLE_SIZE, 2) },
+    uSeg: { value: [0, 1, 2, 3].map(() => new THREE.Vector4(-9, -9, -9, -9)) },
+    uDrop: { value: [0, 1, 2, 3].map(() => new THREE.Vector2(0.01, 0)) },
+  };
+  const simScene = new THREE.Scene();
+  const simCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const simQuad = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      vertexShader: simVertex,
+      fragmentShader: simFragment,
+      uniforms: simUniforms,
+      depthTest: false,
+      depthWrite: false,
+    })
+  );
+  simQuad.frustumCulled = false;
+  simScene.add(simQuad);
+  const rippleRect = new THREE.Vector4(0, LETTER_Z + 8, 1 / RIPPLE_SIZE, 1 / RIPPLE_SIZE);
+
+  // ----- Mirror image of the letters -----
+  const reflTarget = new THREE.WebGLRenderTarget(4, 4, {
+    type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+  });
+  const mirrorClip = [new THREE.Plane(new THREE.Vector3(0, -1, 0), 0)];
+  const noClip: THREE.Plane[] = [];
+
+  // ----- Water -----
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uRes: { value: new THREE.Vector2(1, 1) },
+    uMoon: { value: moon },
+    tRipple: { value: simA.texture as THREE.Texture },
+    tReflect: { value: reflTarget.texture },
+    uRippleRect: { value: rippleRect },
+    uRippleTexel: { value: 1 / simRes },
+    uRippleOn: { value: floatTargets ? 1 : 0 },
+  };
+  const water = new THREE.Mesh(
+    waterGeometry(lowPower),
+    new THREE.ShaderMaterial({
+      vertexShader: waterVertex,
+      fragmentShader: waterFragment,
+      uniforms: waterUniforms,
+    })
+  );
+  water.frustumCulled = false;
+  scene.add(water);
+
+  // ----- Image-based light for the metal, taken from the sky itself -----
+  {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    const envSky = new THREE.Mesh(sky.geometry, skyMat);
+    envSky.scale.setScalar(50);
+    envScene.add(envSky);
+    // Faint cool skylight from behind the viewer, so the faces turned
+    // away from the moon still read as brushed metal.
+    const soft = new THREE.Mesh(
+      new THREE.PlaneGeometry(70, 26),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.175, 0.21), side: THREE.DoubleSide })
+    );
+    soft.position.set(-22, 20, 40);
+    soft.lookAt(0, 0, 0);
+    envScene.add(soft);
+    skyUniforms.uGlow.value = 5;
+    // The moon direction is set in layout(); use the wide-screen one here.
+    moon.set(0.05, 0.058, -1).normalize();
+    scene.environment = pmrem.fromScene(envScene, 0.02, 1, 200).texture;
+    skyUniforms.uGlow.value = 1;
+    pmrem.dispose();
+    soft.geometry.dispose();
+    soft.material.dispose();
+  }
+
+  // ----- Layout: where the camera and the letters sit for this shape of hero -----
+  const lookAt = new THREE.Vector3();
+  const camBase = new THREE.Vector3();
+  let width = 0;
+  let height = 0;
+
+  const layout = () => {
+    const rect = host.getBoundingClientRect();
+    width = Math.max(1, Math.round(rect.width));
+    height = Math.max(1, Math.round(rect.height));
+    const aspect = width / height;
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const lettersW = total * LETTER_H;
+
+    // Wide screens: letters right of centre, like the name is left of it.
+    // Tall screens: letters centred and further away so that both fit.
+    const wide = aspect > 1.05;
+    const fit = wide ? 0.36 : 0.74;
+    const d = Math.max(34, lettersW / (2 * tanHalf * aspect * fit));
+    const halfW = d * tanHalf * aspect;
+    const lettersX = wide ? halfW * 0.4 : 0;
+
+    camBase.set(0, 2.6, LETTER_Z + d);
+    pair.position.set(lettersX, 0, LETTER_Z);
+    lookAt.set(0, 2.6 + d * (wide ? 0.05 : -0.035), LETTER_Z);
+
+    // Low moon to the left of the J, so that its light rakes the sides
+    // of the letters that face the viewer.
+    const mx = wide ? halfW * 0.06 : -lettersW * 0.5;
+    moon.set(mx, d * 0.058, -d).normalize();
+    moonLight.position.copy(moon).multiplyScalar(200).add(pair.position);
+    moonLight.target.position.copy(pair.position);
+    fill.position.set(-80, 120, 160).add(pair.position);
+    fill.target.position.copy(pair.position);
+
+    rippleRect.x = lettersX * 0.5;
+    rippleRect.y = LETTER_Z + 6;
+    water.position.set(0, 0, camBase.z);
+
+    camera.aspect = aspect;
+    camera.updateProjectionMatrix();
+    applySize();
+  };
+
+  const applySize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr) * quality;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(width, height, false);
+    const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
+    waterUniforms.uRes.value.copy(buf);
+    reflTarget.setSize(Math.max(2, Math.round(buf.x / 2)), Math.max(2, Math.round(buf.y / 2)));
+  };
+
+  // ----- Input -----
+  const pointer = new THREE.Vector2(0, 0); // -1..1, for the gentle camera drift
+  const ray = new THREE.Raycaster();
+  const seaPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const hit = new THREE.Vector3();
+  let lastHit: THREE.Vector3 | null = null;
+  type Stroke = { ax: number; az: number; bx: number; bz: number; r: number; s: number };
+  const strokes: Stroke[] = [];
+
+  const toSea = (clientX: number, clientY: number) => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+    if (nx < -1 || nx > 1 || ny < -1 || ny > 1) return null;
+    pointer.set(nx, ny);
+    ray.setFromCamera(pointer, camera);
+    if (!ray.ray.intersectPlane(seaPlane, hit)) return null;
+    if (hit.distanceTo(camera.position) > 160) return null;
+    return hit;
+  };
+
+  const kick = (x: number, z: number, strength: number) => {
+    for (const f of floaters) {
+      const fx = pair.position.x + f.x;
+      const dx = fx - x;
+      const dz = pair.position.z - z;
+      const d = Math.hypot(dx, dz);
+      const reach = f.halfW + 7;
+      if (d > reach) continue;
+      const fall = (1 - d / reach) * strength;
+      f.heaveV += fall * 0.9;
+      f.rollV += fall * 0.16 * Math.sign(dx || 1);
+      f.pitchV += fall * 0.1 * Math.sign(dz || 1);
+    }
+  };
+
+  const stroke = (h: THREE.Vector3, from: THREE.Vector3 | null, strength: number) => {
+    const dist = h.distanceTo(camera.position);
+    const a = from ?? h;
+    if (strokes.length > 8) strokes.shift();
+    strokes.push({
+      ax: a.x,
+      az: a.z,
+      bx: h.x,
+      bz: h.z,
+      r: 0.75 + dist * 0.016,
+      s: strength,
+    });
+    kick(h.x, h.z, Math.abs(strength) * 1.6);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    const h = toSea(e.clientX, e.clientY);
+    if (!h) {
+      lastHit = null;
+      return;
+    }
+    if (lastHit) {
+      const moved = Math.min(lastHit.distanceTo(h), 6);
+      if (moved > 0.02) stroke(h, lastHit, -0.03 - moved * 0.05);
+      lastHit.copy(h);
+    } else {
+      lastHit = h.clone();
+    }
+  };
+  const onDown = (e: PointerEvent) => {
+    const h = toSea(e.clientX, e.clientY);
+    if (h) stroke(h, null, -0.5);
+  };
+  const onLeave = () => {
+    lastHit = null;
+  };
+
+  let scrollP = 0;
+  const onScroll = () => {
+    const rect = hero.getBoundingClientRect();
+    scrollP = Math.min(Math.max(-rect.top / (rect.height * 0.75), 0), 1);
+    if (opts.still) drawStill();
+  };
+
+  // ----- Frame -----
+  let time = 0;
+  let simClock = 0;
+  const tmp = new THREE.Vector3();
+
+  const stepLetters = (dt: number) => {
+    const px = pair.position.x;
+    const pz = pair.position.z;
+    let slot = 2;
+    for (const f of floaters) {
+      const x = px + f.x;
+      const span = f.halfW;
+      const h = swellHeight(x, pz, time);
+      const dhx = (swellHeight(x + span, pz, time) - swellHeight(x - span, pz, time)) / (2 * span);
+      const dhz = (swellHeight(x, pz + 2, time) - swellHeight(x, pz - 2, time)) / 4;
+
+      // Damped springs carry whatever the cursor waves added.
+      const step = (v: number, vel: number, k: number, c: number) => {
+        vel += (-k * v - c * vel) * dt;
+        return [v + vel * dt, vel] as const;
+      };
+      [f.heave, f.heaveV] = step(f.heave, f.heaveV, 5, 1.1);
+      [f.roll, f.rollV] = step(f.roll, f.rollV, 3.2, 0.9);
+      [f.pitch, f.pitchV] = step(f.pitch, f.pitchV, 3.2, 0.9);
+      f.heave = THREE.MathUtils.clamp(f.heave, -0.5, 0.5);
+      f.roll = THREE.MathUtils.clamp(f.roll, -0.12, 0.12);
+      f.pitch = THREE.MathUtils.clamp(f.pitch, -0.1, 0.1);
+
+      const y = h * 0.8 + f.heave;
+      f.body.position.y = y;
+      f.body.rotation.z = Math.atan(dhx) * 0.85 + f.roll + 0.012 * Math.sin(time * 0.31 + f.x);
+      f.body.rotation.x = -Math.atan(dhz) * 0.85 + f.pitch + 0.01 * Math.sin(time * 0.27 + f.x * 2);
+
+      // A letter that moves against the water sends out its own rings.
+      const rel = dt > 0 ? (y - f.lastY) / dt - (h - swellHeight(x, pz, time - dt)) / Math.max(dt, 1e-3) : 0;
+      f.lastY = y;
+      const u = (x - rippleRect.x) * rippleRect.z + 0.5;
+      const v = (pz - rippleRect.y) * rippleRect.w + 0.5;
+      const reach = (f.halfW * 0.8) / RIPPLE_SIZE;
+      simUniforms.uSeg.value[slot].set(u - reach, v, u + reach, v);
+      simUniforms.uDrop.value[slot].set(
+        1.1 / RIPPLE_SIZE,
+        THREE.MathUtils.clamp(-rel * 0.012 + 0.0016 * Math.sin(time * 1.7 + f.x), -0.03, 0.03)
+      );
+      slot++;
+    }
+    pair.rotation.y = -0.3 - scrollP * 0.45;
+  };
+
+  const stepSim = () => {
+    for (let i = 0; i < 2; i++) {
+      const s = strokes.shift();
+      if (s) {
+        simUniforms.uSeg.value[i].set(
+          (s.ax - rippleRect.x) * rippleRect.z + 0.5,
+          (s.az - rippleRect.y) * rippleRect.w + 0.5,
+          (s.bx - rippleRect.x) * rippleRect.z + 0.5,
+          (s.bz - rippleRect.y) * rippleRect.w + 0.5
+        );
+        simUniforms.uDrop.value[i].set(s.r / RIPPLE_SIZE, s.s);
+      } else {
+        simUniforms.uDrop.value[i].set(0.01, 0);
+      }
+    }
+    simUniforms.tPrev.value = simA.texture;
+    renderer.setRenderTarget(simB);
+    renderer.render(simScene, simCam);
+    [simA, simB] = [simB, simA];
+    waterUniforms.tRipple.value = simA.texture;
+  };
+
+  let camX = 0;
+  let camY = 0;
+  const draw = (dt: number) => {
+    time += dt;
+    waterUniforms.uTime.value = time;
+
+    // Camera sinks towards the surface on scroll and leans a little with the cursor.
+    camX += (pointer.x * 0.5 - camX) * Math.min(1, dt * 1.5);
+    camY += (pointer.y * 0.12 - camY) * Math.min(1, dt * 1.5);
+    camera.position.set(camBase.x + camX, camBase.y - scrollP * 1.1 + camY, camBase.z);
+    tmp.copy(lookAt);
+    tmp.y -= scrollP * 1.4;
+    camera.lookAt(tmp);
+    sky.position.copy(camera.position);
+
+    stepLetters(dt);
+
+    if (floatTargets && !opts.still) {
+      simClock += dt;
+      let n = 0;
+      while (simClock >= SIM_STEP && n < 3) {
+        stepSim();
+        simClock -= SIM_STEP;
+        n++;
+      }
+      if (n === 3) simClock = 0;
+    }
+
+    // Mirror pass: flip the letters and their lights through the waterline.
+    water.visible = false;
+    sky.visible = false;
+    world.scale.y = -1;
+    renderer.clippingPlanes = mirrorClip;
+    renderer.setRenderTarget(reflTarget);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear();
+    renderer.render(scene, camera);
+    world.scale.y = 1;
+    renderer.clippingPlanes = noClip;
+    water.visible = true;
+    sky.visible = true;
+
+    renderer.setRenderTarget(null);
+    renderer.setClearColor(0x050505, 1);
+    renderer.clear();
+    renderer.render(scene, camera);
+  };
+
+  // ----- Loop, paused whenever the hero is off screen or the tab is hidden -----
+  let raf = 0;
+  let last = 0;
+  let onScreen = true;
+  let ready = false;
+  let slow = 0;
+  let fast = 0;
+
+  const frame = (now: number) => {
+    raf = 0;
+    const dt = last ? Math.min((now - last) / 1000, 0.05) : 1 / 60;
+    const real = last ? now - last : 16;
+    last = now;
+    draw(dt);
+    if (!ready) {
+      ready = true;
+      opts.onReady();
+    }
+
+    // Trade resolution for smoothness on machines that cannot keep up.
+    if (real > 26) slow++;
+    else if (real < 18) fast++;
+    if (slow + fast >= 90) {
+      if (slow > 45 && quality > 0.5) {
+        quality = Math.max(0.5, quality * 0.8);
+        applySize();
+      }
+      slow = fast = 0;
+    }
+    schedule();
+  };
+  const schedule = () => {
+    if (!raf && onScreen && !document.hidden && !opts.still) {
+      raf = requestAnimationFrame(frame);
+    }
+  };
+  const pause = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+    last = 0;
+  };
+
+  const drawStill = () => {
+    time = 11.5;
+    draw(0);
+    if (!ready) {
+      ready = true;
+      opts.onReady();
+    }
+  };
+
+  const onResize = () => {
+    layout();
+    if (opts.still) drawStill();
+  };
+  const onVisibility = () => {
+    if (document.hidden) pause();
+    else schedule();
+  };
+  const observer = new IntersectionObserver(
+    (entries) => {
+      onScreen = entries[0]?.isIntersecting ?? true;
+      if (onScreen) schedule();
+      else pause();
+    },
+    { rootMargin: "80px" }
+  );
+  const resizeObserver = new ResizeObserver(onResize);
+  const onContextLost = (e: Event) => {
+    e.preventDefault();
+    pause();
+    opts.onLost();
+  };
+
+  layout();
+  onScroll();
+  observer.observe(host);
+  resizeObserver.observe(host);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("visibilitychange", onVisibility);
+  canvas.addEventListener("webglcontextlost", onContextLost);
+  if (opts.still) {
+    drawStill();
+  } else {
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerdown", onDown, { passive: true });
+    document.documentElement.addEventListener("pointerleave", onLeave);
+    schedule();
+  }
+
+  return {
+    dispose() {
+      pause();
+      observer.disconnect();
+      resizeObserver.disconnect();
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerdown", onDown);
+      document.documentElement.removeEventListener("pointerleave", onLeave);
+      document.removeEventListener("visibilitychange", onVisibility);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        m.geometry?.dispose();
+        const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
+        else mat?.dispose();
+      });
+      simQuad.geometry.dispose();
+      (simQuad.material as THREE.Material).dispose();
+      simA.dispose();
+      simB.dispose();
+      reflTarget.dispose();
+      brushed?.dispose();
+      scene.environment?.dispose();
+      renderer.dispose();
+    },
+  };
+}
