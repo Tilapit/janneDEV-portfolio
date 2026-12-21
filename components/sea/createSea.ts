@@ -1,13 +1,18 @@
 import * as THREE from "three";
 import {
+  bloomDownFragment,
+  bloomUpFragment,
+  finalFragment,
   simFragment,
   simVertex,
   skyFragment,
   skyVertex,
-  swellHeight,
   waterFragment,
   waterVertex,
+  waveFragment,
+  waveVertex,
 } from "./shaders";
+import { CASCADES, swellHeight } from "./waves";
 
 export type SeaOptions = {
   /** Draw one still frame and never animate. */
@@ -24,6 +29,7 @@ const LETTER_H = 9; // metres
 const LETTER_Z = -34;
 const RIPPLE_SIZE = 96; // metres covered by the ripple simulation
 const SIM_STEP = 1 / 60;
+const CAM_H = 3.4; // eye height above the mean waterline, clear of the crests
 
 /** Outlines for a grotesk J and L, one unit tall. */
 function letterShapes() {
@@ -84,8 +90,8 @@ function brushedTexture() {
 
 /** Fan of rings in front of the camera: dense nearby, sparse at the horizon. */
 function waterGeometry(lowPower: boolean) {
-  const growth = lowPower ? 1.036 : 1.022;
-  const sectors = lowPower ? 140 : 230;
+  const growth = lowPower ? 1.03 : 1.016;
+  const sectors = lowPower ? 170 : 330;
   const half = THREE.MathUtils.degToRad(60);
   const radii: number[] = [];
   for (let r = 1.5; r < 5200; r *= growth) radii.push(r);
@@ -138,20 +144,25 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false, // the scene is multisampled in its own target
     alpha: false,
     powerPreference: "high-performance",
   });
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1;
+  renderer.toneMapping = THREE.NoToneMapping; // the final pass owns the tone curve
   renderer.setClearColor(0x050505, 1);
   renderer.autoClear = false;
 
+  // The sea is computed in floating-point textures. Without them there is
+  // no sea to draw, and the caller falls back to the poster.
   const floatTargets =
     renderer.extensions.has("EXT_color_buffer_float") ||
     renderer.extensions.has("EXT_color_buffer_half_float");
+  if (!floatTargets) {
+    renderer.dispose();
+    throw new Error("Floating-point render targets are not supported");
+  }
 
-  const maxDpr = lowPower ? 1.5 : 1.75;
+  const maxDpr = lowPower ? 1.25 : 1.5;
   let quality = 1;
 
   const scene = new THREE.Scene();
@@ -159,7 +170,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
 
   // ----- Sky -----
   const moon = new THREE.Vector3();
-  const skyUniforms = { uMoon: { value: moon }, uGlow: { value: 1 } };
+  const skyUniforms = { uMoon: { value: moon }, uGlow: { value: 1 }, uCloudTime: { value: 0 } };
   const skyMat = new THREE.ShaderMaterial({
     vertexShader: skyVertex,
     fragmentShader: skyFragment,
@@ -180,26 +191,26 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const world = new THREE.Group();
   scene.add(world);
 
-  const moonLight = new THREE.DirectionalLight(0xffa25a, 16);
-  const fill = new THREE.DirectionalLight(0xbfd0ff, 0.08);
+  const moonLight = new THREE.DirectionalLight(0xcfdcff, 7);
+  const fill = new THREE.DirectionalLight(0xbfd0ff, 1.25);
   world.add(moonLight, moonLight.target, fill, fill.target);
 
   const brushed = brushedTexture();
   const metal = new THREE.MeshStandardMaterial({
-    color: 0x7d7a76,
+    color: 0x9c9da0,
     metalness: 1,
     roughness: 0.5,
     roughnessMap: brushed,
-    envMapIntensity: 1,
+    envMapIntensity: 4,
   });
 
   const shapes = letterShapes();
   const extrude = {
     depth: 0.2,
     bevelEnabled: true,
-    bevelThickness: 0.016,
-    bevelSize: 0.016,
-    bevelSegments: 3,
+    bevelThickness: 0.022,
+    bevelSize: 0.022,
+    bevelSegments: 5,
     curveSegments: 40,
   };
   const pair = new THREE.Group();
@@ -212,7 +223,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const addLetter = (shape: THREE.Shape, minX: number, width: number, at: number) => {
     const geo = new THREE.ExtrudeGeometry(shape, extrude);
     // Centre on its own footprint; sit a little below the waterline.
-    geo.translate(-minX - width / 2, -0.055, -extrude.depth / 2);
+    geo.translate(-minX - width / 2, -0.035, -extrude.depth / 2);
     const mesh = new THREE.Mesh(geo, metal);
     mesh.scale.setScalar(LETTER_H);
     const body = new THREE.Group();
@@ -240,7 +251,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const simRes = lowPower ? 256 : 512;
   const makeSimTarget = () =>
     new THREE.WebGLRenderTarget(simRes, simRes, {
-      type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
+      type: THREE.HalfFloatType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: false,
@@ -273,24 +284,140 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
 
   // ----- Mirror image of the letters -----
   const reflTarget = new THREE.WebGLRenderTarget(4, 4, {
-    type: floatTargets ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    type: THREE.HalfFloatType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
   });
   const mirrorClip = [new THREE.Plane(new THREE.Vector3(0, -1, 0), 0)];
   const noClip: THREE.Plane[] = [];
 
+  // ----- Wave patches: the sea itself, redrawn every frame -----
+  const waveRes = 256;
+  const maxAniso = renderer.capabilities.getMaxAnisotropy();
+  const patches = CASCADES.map((cascade) => {
+    const target = new THREE.WebGLRenderTarget(waveRes, waveRes, {
+      count: 2,
+      type: THREE.HalfFloatType,
+      depthBuffer: false,
+    });
+    for (const t of target.textures) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      t.generateMipmaps = true;
+      t.anisotropy = maxAniso;
+    }
+    const phase = new Float32Array(cascade.waves.length);
+    const material = new THREE.RawShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: waveVertex,
+      fragmentShader: waveFragment,
+      uniforms: {
+        uWave: { value: cascade.waves.map((w) => new THREE.Vector4(w.kx, w.kz, w.a, 0)) },
+        uPhase: { value: phase },
+        uTime: { value: 0 },
+        uSize: { value: cascade.size },
+        uChop: { value: cascade.chop },
+      },
+      depthTest: false,
+      depthWrite: false,
+    });
+    return { cascade, target, material, phase };
+  });
+
+  // One full-screen quad, reused for every image pass.
+  const passScene = new THREE.Scene();
+  const passQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+  passQuad.frustumCulled = false;
+  passScene.add(passQuad);
+  const pass = (material: THREE.Material, target: THREE.WebGLRenderTarget | null) => {
+    passQuad.material = material;
+    renderer.setRenderTarget(target);
+    renderer.render(passScene, simCam);
+  };
+
+  const TAU = Math.PI * 2;
+  const drawWaves = (t: number) => {
+    for (const patch of patches) {
+      // Phases advance on the CPU in double precision, so the sea never
+      // degrades however long the page stays open.
+      const waves = patch.cascade.waves;
+      for (let i = 0; i < waves.length; i++) {
+        patch.phase[i] = (((waves[i].ph - waves[i].w * t) % TAU) + TAU) % TAU;
+      }
+      pass(patch.material, patch.target);
+    }
+  };
+
+  // ----- The camera: an HDR frame, lens glare, then the tone curve -----
+  const hdr = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+  const sceneTarget = new THREE.WebGLRenderTarget(4, 4, { ...hdr, samples: lowPower ? 2 : 4 });
+  const GLARE_STEPS = 5;
+  const downs = Array.from({ length: GLARE_STEPS }, () => new THREE.WebGLRenderTarget(2, 2, { ...hdr, depthBuffer: false }));
+  const ups = Array.from({ length: GLARE_STEPS - 1 }, () => new THREE.WebGLRenderTarget(2, 2, { ...hdr, depthBuffer: false }));
+  const imagePass = (fragmentShader: string, uniforms: Record<string, THREE.IUniform>) =>
+    new THREE.ShaderMaterial({ vertexShader: simVertex, fragmentShader, uniforms, depthTest: false, depthWrite: false });
+  const downMat = imagePass(bloomDownFragment, {
+    tSrc: { value: null },
+    uTexel: { value: new THREE.Vector2() },
+    uFirst: { value: 0 },
+  });
+  const upMat = imagePass(bloomUpFragment, {
+    tLow: { value: null },
+    tHigh: { value: null },
+    uTexel: { value: new THREE.Vector2() },
+  });
+  const finalMat = imagePass(finalFragment, {
+    tScene: { value: sceneTarget.texture },
+    tBloom: { value: null },
+    uTime: { value: 0 },
+    uBloom: { value: 0.085 },
+  });
+
+  const develop = () => {
+    let src: THREE.WebGLRenderTarget = sceneTarget;
+    for (let i = 0; i < GLARE_STEPS; i++) {
+      downMat.uniforms.tSrc.value = src.texture;
+      downMat.uniforms.uTexel.value.set(1 / src.width, 1 / src.height);
+      downMat.uniforms.uFirst.value = i === 0 ? 1 : 0;
+      pass(downMat, downs[i]);
+      src = downs[i];
+    }
+    let low = downs[GLARE_STEPS - 1];
+    for (let i = GLARE_STEPS - 2; i >= 0; i--) {
+      upMat.uniforms.tLow.value = low.texture;
+      upMat.uniforms.tHigh.value = downs[i].texture;
+      upMat.uniforms.uTexel.value.set(1 / low.width, 1 / low.height);
+      pass(upMat, ups[i]);
+      low = ups[i];
+    }
+    finalMat.uniforms.tBloom.value = low.texture;
+    finalMat.uniforms.uTime.value = time;
+    pass(finalMat, null);
+  };
+
   // ----- Water -----
   const waterUniforms = {
     uTime: { value: 0 },
+    uCloudTime: skyUniforms.uCloudTime,
     uRes: { value: new THREE.Vector2(1, 1) },
     uMoon: { value: moon },
+    uPatch: { value: new THREE.Vector4(...CASCADES.map((c) => 1 / c.size)) },
+    uTexels: { value: waveRes },
+    tDisp0: { value: patches[0].target.textures[0] },
+    tDisp1: { value: patches[1].target.textures[0] },
+    tDisp2: { value: patches[2].target.textures[0] },
+    tSlope0: { value: patches[0].target.textures[1] },
+    tSlope1: { value: patches[1].target.textures[1] },
+    tSlope2: { value: patches[2].target.textures[1] },
+    tSlope3: { value: patches[3].target.textures[1] },
     tRipple: { value: simA.texture as THREE.Texture },
     tReflect: { value: reflTarget.texture },
     uRippleRect: { value: rippleRect },
     uRippleTexel: { value: 1 / simRes },
-    uRippleOn: { value: floatTargets ? 1 : 0 },
+    uRippleOn: { value: 1 },
   };
+
   const water = new THREE.Mesh(
     waterGeometry(lowPower),
     new THREE.ShaderMaterial({
@@ -320,7 +447,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     envScene.add(soft);
     skyUniforms.uGlow.value = 5;
     // The moon direction is set in layout(); use the wide-screen one here.
-    moon.set(0.05, 0.058, -1).normalize();
+    moon.set(0.05, 0.15, -1).normalize();
     scene.environment = pmrem.fromScene(envScene, 0.02, 1, 200).texture;
     skyUniforms.uGlow.value = 1;
     pmrem.dispose();
@@ -350,14 +477,15 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     const halfW = d * tanHalf * aspect;
     const lettersX = wide ? halfW * 0.4 : 0;
 
-    camBase.set(0, 2.6, LETTER_Z + d);
+    camBase.set(0, CAM_H, LETTER_Z + d);
     pair.position.set(lettersX, 0, LETTER_Z);
-    lookAt.set(0, 2.6 + d * (wide ? 0.05 : -0.035), LETTER_Z);
+    lookAt.set(0, CAM_H + d * (wide ? 0.05 : -0.035), LETTER_Z);
 
-    // Low moon to the left of the J, so that its light rakes the sides
-    // of the letters that face the viewer.
-    const mx = wide ? halfW * 0.06 : -lettersW * 0.5;
-    moon.set(mx, d * 0.058, -d).normalize();
+    // Wide screens: the moon hangs over open water between the name and
+    // the letters, and its path runs down the middle of the frame.
+    // Tall screens: it sits low beside the L, clear of the menu.
+    const mx = wide ? halfW * 0.07 : lettersW * 0.5;
+    moon.set(mx, d * (wide ? 0.155 : 0.105), -d).normalize();
     moonLight.position.copy(moon).multiplyScalar(200).add(pair.position);
     moonLight.target.position.copy(pair.position);
     fill.position.set(-80, 120, 160).add(pair.position);
@@ -384,6 +512,15 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     const buf = renderer.getDrawingBufferSize(new THREE.Vector2());
     waterUniforms.uRes.value.copy(buf);
     reflTarget.setSize(Math.max(2, Math.round(buf.x / 2)), Math.max(2, Math.round(buf.y / 2)));
+    sceneTarget.setSize(buf.x, buf.y);
+    let w = buf.x;
+    let h = buf.y;
+    for (let i = 0; i < GLARE_STEPS; i++) {
+      w = Math.max(2, Math.round(w / 2));
+      h = Math.max(2, Math.round(h / 2));
+      downs[i].setSize(w, h);
+      if (i < GLARE_STEPS - 1) ups[i].setSize(w, h);
+    }
   };
 
   // ----- Input -----
@@ -431,10 +568,10 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       az: a.z,
       bx: h.x,
       bz: h.z,
-      r: 0.75 + dist * 0.016,
+      r: 0.9 + dist * 0.02,
       s: strength,
     });
-    kick(h.x, h.z, Math.abs(strength) * 1.6);
+    kick(h.x, h.z, Math.abs(strength) * 1.1);
   };
 
   const onMove = (e: PointerEvent) => {
@@ -445,7 +582,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     }
     if (lastHit) {
       const moved = Math.min(lastHit.distanceTo(h), 6);
-      if (moved > 0.02) stroke(h, lastHit, -0.03 - moved * 0.05);
+      if (moved > 0.02) stroke(h, lastHit, -0.05 - moved * 0.08);
       lastHit.copy(h);
     } else {
       lastHit = h.clone();
@@ -453,7 +590,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
   const onDown = (e: PointerEvent) => {
     const h = toSea(e.clientX, e.clientY);
-    if (h) stroke(h, null, -0.5);
+    if (h) stroke(h, null, -0.9);
   };
   const onLeave = () => {
     lastHit = null;
@@ -479,7 +616,9 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       const x = px + f.x;
       const span = f.halfW;
       const h = swellHeight(x, pz, time);
-      const dhx = (swellHeight(x + span, pz, time) - swellHeight(x - span, pz, time)) / (2 * span);
+      const hl = swellHeight(x - span, pz, time);
+      const hr = swellHeight(x + span, pz, time);
+      const dhx = (hr - hl) / (2 * span);
       const dhz = (swellHeight(x, pz + 2, time) - swellHeight(x, pz - 2, time)) / 4;
 
       // Damped springs carry whatever the cursor waves added.
@@ -490,14 +629,17 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       [f.heave, f.heaveV] = step(f.heave, f.heaveV, 5, 1.1);
       [f.roll, f.rollV] = step(f.roll, f.rollV, 3.2, 0.9);
       [f.pitch, f.pitchV] = step(f.pitch, f.pitchV, 3.2, 0.9);
-      f.heave = THREE.MathUtils.clamp(f.heave, -0.5, 0.5);
+      f.heave = THREE.MathUtils.clamp(f.heave, -0.6, 0.6);
       f.roll = THREE.MathUtils.clamp(f.roll, -0.12, 0.12);
       f.pitch = THREE.MathUtils.clamp(f.pitch, -0.1, 0.1);
 
-      const y = h * 0.8 + f.heave;
+      // Ride on top of the water under the whole letter, so that a crest
+      // never swallows the foot of the L.
+      const top = Math.max(h, hl, hr);
+      const y = h + (top - h) * 0.7 + f.heave;
       f.body.position.y = y;
-      f.body.rotation.z = Math.atan(dhx) * 0.85 + f.roll + 0.012 * Math.sin(time * 0.31 + f.x);
-      f.body.rotation.x = -Math.atan(dhz) * 0.85 + f.pitch + 0.01 * Math.sin(time * 0.27 + f.x * 2);
+      f.body.rotation.z = Math.atan(dhx) * 0.6 + f.roll + 0.012 * Math.sin(time * 0.31 + f.x);
+      f.body.rotation.x = -Math.atan(dhz) * 0.7 + f.pitch + 0.01 * Math.sin(time * 0.27 + f.x * 2);
 
       // A letter that moves against the water sends out its own rings.
       const rel = dt > 0 ? (y - f.lastY) / dt - (h - swellHeight(x, pz, time - dt)) / Math.max(dt, 1e-3) : 0;
@@ -542,11 +684,15 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const draw = (dt: number) => {
     time += dt;
     waterUniforms.uTime.value = time;
+    skyUniforms.uCloudTime.value = time;
+    drawWaves(time);
 
     // Camera sinks towards the surface on scroll and leans a little with the cursor.
     camX += (pointer.x * 0.5 - camX) * Math.min(1, dt * 1.5);
     camY += (pointer.y * 0.12 - camY) * Math.min(1, dt * 1.5);
-    camera.position.set(camBase.x + camX, camBase.y - scrollP * 1.1 + camY, camBase.z);
+    // The viewer rides the same swell, a little.
+    const ride = 0.6 * swellHeight(camBase.x, camBase.z, time);
+    camera.position.set(camBase.x + camX, camBase.y - scrollP * 0.6 + camY + ride, camBase.z);
     tmp.copy(lookAt);
     tmp.y -= scrollP * 1.4;
     camera.lookAt(tmp);
@@ -554,7 +700,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
 
     stepLetters(dt);
 
-    if (floatTargets && !opts.still) {
+    if (!opts.still) {
       simClock += dt;
       let n = 0;
       while (simClock >= SIM_STEP && n < 3) {
@@ -579,10 +725,12 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     water.visible = true;
     sky.visible = true;
 
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(0x050505, 1);
+    renderer.setRenderTarget(sceneTarget);
+    renderer.setClearColor(0x000000, 1);
     renderer.clear();
     renderer.render(scene, camera);
+
+    develop();
   };
 
   // ----- Loop, paused whenever the hero is off screen or the tab is hidden -----
@@ -697,6 +845,14 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       (simQuad.material as THREE.Material).dispose();
       simA.dispose();
       simB.dispose();
+      passQuad.geometry.dispose();
+      for (const patch of patches) {
+        patch.target.dispose();
+        patch.material.dispose();
+      }
+      sceneTarget.dispose();
+      for (const t of [...downs, ...ups]) t.dispose();
+      for (const m of [downMat, upMat, finalMat]) m.dispose();
       reflTarget.dispose();
       brushed?.dispose();
       scene.environment?.dispose();

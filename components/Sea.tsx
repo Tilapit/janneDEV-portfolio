@@ -54,7 +54,7 @@ export default function Sea() {
     <div
       className="sea"
       role="img"
-      aria-label="A calm sea at night. The initials J and L, in dark brushed metal, float on the swell in warm low moonlight. The water ripples under the cursor."
+      aria-label="A heavy sea at night under a cold moon and torn cloud. The initials J and L, in dark brushed metal, ride the swell. The water ripples under the cursor."
     >
       <canvas ref={canvasRef} className={live ? "is-live" : undefined} aria-hidden="true" />
     </div>
