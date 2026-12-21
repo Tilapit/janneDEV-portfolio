@@ -373,7 +373,12 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
 
   const applySize = () => {
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr) * quality;
+    const limit = Math.min(renderer.capabilities.maxTextureSize, 8192);
+    const dpr = Math.min(
+      Math.min(window.devicePixelRatio || 1, maxDpr) * quality,
+      limit / width,
+      limit / height
+    );
     renderer.setPixelRatio(dpr);
     renderer.setSize(width, height, false);
     const buf = renderer.getDrawingBufferSize(new THREE.Vector2());

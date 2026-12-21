@@ -85,7 +85,7 @@ a {
   }
 
   /* On tall screens the name sits on the moonlit water: darken it there. */
-  .hero-fade {
+  .hero .hero-fade {
     height: 58%;
     background: linear-gradient(
       to bottom,
