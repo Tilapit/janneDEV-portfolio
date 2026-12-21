@@ -822,6 +822,15 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       () => only(sky),
       () => only(world),
       () => only(water),
+      () => {
+        downMat.uniforms.tSrc.value = sceneTarget.texture;
+        pass(downMat, downs[0]);
+      },
+      () => {
+        upMat.uniforms.tLow.value = downs[1].texture;
+        upMat.uniforms.tHigh.value = downs[0].texture;
+        pass(upMat, ups[0]);
+      },
       () => develop(),
     ];
     for (const use of firstUses) {
