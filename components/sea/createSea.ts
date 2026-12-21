@@ -106,18 +106,24 @@ function waterGeometry(lowPower: boolean) {
       pos[p++] = -Math.cos(a) * r;
     }
   }
-  const idx: number[] = [];
   const row = sectors + 1;
+  const idx = new Uint32Array((radii.length - 1) * sectors * 6);
+  let q = 0;
   for (let i = 0; i < radii.length - 1; i++) {
     for (let s = 0; s < sectors; s++) {
       const a = i * row + s;
       const b = a + row;
-      idx.push(a, a + 1, b, a + 1, b + 1, b);
+      idx[q++] = a;
+      idx[q++] = a + 1;
+      idx[q++] = b;
+      idx[q++] = a + 1;
+      idx[q++] = b + 1;
+      idx[q++] = b;
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  geo.setIndex(idx);
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
   return geo;
 }
 
@@ -288,8 +294,6 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
   });
-  const mirrorClip = [new THREE.Plane(new THREE.Vector3(0, -1, 0), 0)];
-  const noClip: THREE.Plane[] = [];
 
   // ----- Wave patches: the sea itself, redrawn every frame -----
   const waveRes = 256;
@@ -600,7 +604,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const onScroll = () => {
     const rect = hero.getBoundingClientRect();
     scrollP = Math.min(Math.max(-rect.top / (rect.height * 0.75), 0), 1);
-    if (opts.still) drawStill();
+    if (opts.still && started) drawStill();
   };
 
   // ----- Frame -----
@@ -715,13 +719,11 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     water.visible = false;
     sky.visible = false;
     world.scale.y = -1;
-    renderer.clippingPlanes = mirrorClip;
     renderer.setRenderTarget(reflTarget);
     renderer.setClearColor(0x000000, 0);
     renderer.clear();
     renderer.render(scene, camera);
     world.scale.y = 1;
-    renderer.clippingPlanes = noClip;
     water.visible = true;
     sky.visible = true;
 
@@ -741,31 +743,43 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   let slow = 0;
   let fast = 0;
 
+  let frames = 0;
   const frame = (now: number) => {
     raf = 0;
     const dt = last ? Math.min((now - last) / 1000, 0.05) : 1 / 60;
     const real = last ? now - last : 16;
     last = now;
     draw(dt);
-    if (!ready) {
+    frames++;
+
+    // The first frames upload geometry and textures and may hitch, so they
+    // are drawn under the poster; the canvas is revealed once it runs clean.
+    if (!ready && frames >= 4) {
       ready = true;
       opts.onReady();
     }
 
     // Trade resolution for smoothness on machines that cannot keep up.
-    if (real > 26) slow++;
-    else if (real < 18) fast++;
-    if (slow + fast >= 90) {
-      if (slow > 45 && quality > 0.5) {
-        quality = Math.max(0.5, quality * 0.8);
-        applySize();
+    // Only after a settling period, and only on a sustained shortfall, since
+    // changing resolution reallocates every buffer and is itself a hitch.
+    if (frames > 150) {
+      if (real > 26) slow++;
+      else fast++;
+      if (slow + fast >= 120) {
+        if (slow > 80 && quality > 0.55) {
+          quality = quality > 0.8 ? 0.75 : 0.55;
+          applySize();
+          frames = 60; // settle again before judging the new size
+        }
+        slow = fast = 0;
       }
-      slow = fast = 0;
     }
     schedule();
   };
+  let started = false;
+  let disposed = false;
   const schedule = () => {
-    if (!raf && onScreen && !document.hidden && !opts.still) {
+    if (started && !raf && onScreen && !document.hidden && !opts.still) {
       raf = requestAnimationFrame(frame);
     }
   };
@@ -785,8 +799,11 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
 
   const onResize = () => {
+    // The observer also reports the size it starts with; nothing to do then.
+    const rect = host.getBoundingClientRect();
+    if (Math.round(rect.width) === width && Math.round(rect.height) === height) return;
     layout();
-    if (opts.still) drawStill();
+    if (opts.still && started) drawStill();
   };
   const onVisibility = () => {
     if (document.hidden) pause();
@@ -814,17 +831,46 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   window.addEventListener("scroll", onScroll, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
   canvas.addEventListener("webglcontextlost", onContextLost);
-  if (opts.still) {
-    drawStill();
-  } else {
+  if (!opts.still) {
     window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("pointerdown", onDown, { passive: true });
     document.documentElement.addEventListener("pointerleave", onLeave);
-    schedule();
   }
+
+  // Compile every shader in the background before the first frame, so the
+  // page does not freeze while the driver builds them.
+  const warmUp = async () => {
+    const warmScene = new THREE.Scene();
+    const materials = [
+      downMat,
+      upMat,
+      finalMat,
+      simQuad.material as THREE.Material,
+      ...patches.map((patch) => patch.material),
+    ];
+    for (const material of materials) {
+      const mesh = new THREE.Mesh(passQuad.geometry, material);
+      mesh.frustumCulled = false;
+      warmScene.add(mesh);
+    }
+    try {
+      renderer.setRenderTarget(sceneTarget);
+      const jobs = [renderer.compileAsync(scene, camera), renderer.compileAsync(warmScene, simCam)];
+      renderer.setRenderTarget(null);
+      await Promise.race([Promise.all(jobs), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    } catch {
+      // Fall through: the shaders then compile on first use, as before.
+    }
+    if (disposed) return;
+    started = true;
+    if (opts.still) drawStill();
+    else schedule();
+  };
+  void warmUp();
 
   return {
     dispose() {
+      disposed = true;
       pause();
       observer.disconnect();
       resizeObserver.disconnect();
