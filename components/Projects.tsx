@@ -23,7 +23,7 @@ const projects = [
   },
   {
     name: "Juristimo",
-    description: "Website for a Finnish law practice.",
+    description: "Personal site for a Finnish lawyer and entrepreneur.",
     status: "Live",
     href: "https://juristimo.com",
   },
