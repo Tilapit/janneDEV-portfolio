@@ -10,13 +10,6 @@ const roles = [
   },
   {
     date: "Sep 2026 – Now",
-    title: "Volunteer Lead",
-    org: "Slush",
-    description:
-      "Leading a volunteer team in the Production Help Office, the crew that keeps the event running behind the scenes.",
-  },
-  {
-    date: "Sep 2026 – Now",
     title: "Crew",
     org: "Founders House, Helsinki",
     description:
@@ -28,6 +21,20 @@ const roles = [
     org: "VES, Vaasa Entrepreneurship Society",
     description:
       "Running the society's finances and fundraising. Grew the annual budget by over 20%, to nearly €70k.",
+  },
+  {
+    date: "Nov 2026",
+    title: "Research",
+    org: "Treat Health",
+    description:
+      "Travelled alone through nine European countries in 11 days for a Helsinki health-tech startup. Interviewed around 45 founders, investors and employers, tested cross-border prescriptions at around 24 pharmacies, and wrote a report on each country.",
+  },
+  {
+    date: "Sep – Nov 2026",
+    title: "Volunteer Lead",
+    org: "Slush",
+    description:
+      "Led a volunteer team in the Production Help Office, the crew that keeps the event running behind the scenes.",
   },
   {
     date: "May – Aug 2026",

@@ -741,6 +741,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   let raf = 0;
   let last = 0;
   let onScreen = true;
+  let lost = false;
   let ready = false;
   let slow = 0;
   let fast = 0;
@@ -781,7 +782,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   let started = false;
   let disposed = false;
   const schedule = () => {
-    if (started && !raf && onScreen && !document.hidden && !opts.still) {
+    if (started && !lost && !raf && onScreen && !document.hidden && !opts.still) {
       raf = requestAnimationFrame(frame);
     }
   };
@@ -822,8 +823,19 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const resizeObserver = new ResizeObserver(onResize);
   const onContextLost = (e: Event) => {
     e.preventDefault();
+    lost = true;
     pause();
     opts.onLost();
+  };
+  // Phones drop the context of a tab left in the background. three.js rebuilds
+  // its state; the sea then comes back from under the poster as at first load.
+  const onContextRestored = () => {
+    lost = false;
+    ready = false;
+    frames = 0;
+    if (!started) return;
+    if (opts.still) drawStill();
+    else schedule();
   };
 
   layout();
@@ -833,6 +845,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   window.addEventListener("scroll", onScroll, { passive: true });
   document.addEventListener("visibilitychange", onVisibility);
   canvas.addEventListener("webglcontextlost", onContextLost);
+  canvas.addEventListener("webglcontextrestored", onContextRestored);
   if (!opts.still) {
     window.addEventListener("pointermove", onMove, { passive: true });
     window.addEventListener("pointerdown", onDown, { passive: true });
@@ -917,6 +930,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
       document.documentElement.removeEventListener("pointerleave", onLeave);
       document.removeEventListener("visibilitychange", onVisibility);
       canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         m.geometry?.dispose();

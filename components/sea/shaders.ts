@@ -121,9 +121,9 @@ void main() {
 // ---------------------------------------------------------------------------
 
 export const letterVertex = /* glsl */ `
-varying vec3 vN;
-varying vec3 vW;
-varying vec3 vO;
+centroid varying vec3 vN;
+centroid varying vec3 vW;
+centroid varying vec3 vO;
 void main() {
   vO = position;
   vec4 w = modelMatrix * vec4(position, 1.0);
@@ -135,9 +135,9 @@ void main() {
 
 export const letterFragment = /* glsl */ `
 uniform float uFlip; // -1 while drawing the mirror image in the water
-varying vec3 vN;
-varying vec3 vW;
-varying vec3 vO;
+centroid varying vec3 vN;
+centroid varying vec3 vW;
+centroid varying vec3 vO;
 ${NOISE}
 ${SKY}
 
@@ -183,7 +183,11 @@ void main() {
   vec3 moonDir = vec3(uMoon.x, uMoon.y * uFlip, uMoon.z);
   vec3 fillDir = normalize(vec3(-0.37, 0.56 * uFlip, 0.74));
   vec3 col = env * F;
-  col += MOONLIGHT * 7.0 * highlight(N, V, moonDir, F, a, nv);
+  // Sides seen almost edge-on are thinner than a pixel, so whether a sample
+  // hits them is a coin toss. Unbounded, their moonlight would burn single
+  // pixels white and break the edge into dashes: fade it there, and cap it.
+  vec3 rim = MOONLIGHT * 7.0 * highlight(N, V, moonDir, F, a, nv) * smoothstep(0.02, 0.3, nv);
+  col += rim / (1.0 + max(rim.r, max(rim.g, rim.b)) / 0.45);
   col += vec3(0.75, 0.82, 1.0) * 0.06 * highlight(N, V, fillDir, F, a, nv);
 
   gl_FragColor = vec4(col, 1.0);

@@ -157,7 +157,7 @@ a {
 .hero-nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 28px;
+  gap: 12px 28px;
   font-size: 17px;
 }
 
@@ -173,6 +173,7 @@ a {
 .hero-name {
   position: relative;
   margin-top: auto;
+  padding-top: 24px;
   padding-bottom: clamp(56px, 8vw, 96px);
   display: flex;
   flex-direction: column;
@@ -346,18 +347,19 @@ a {
 /* ---------- Projects ---------- */
 
 .project-name {
-  flex: 0 0 160px;
+  flex: 0 0 180px;
   font-weight: 500;
 }
 
 .project-desc {
-  flex: 1 1 320px;
+  flex: 1 1 280px;
   color: var(--text-2);
 }
 
 .project-status {
-  flex: 0 0 100px;
+  flex: 0 0 110px;
   text-align: right;
+  white-space: nowrap;
   font-size: 17px;
   color: var(--text-3);
 }
