@@ -23,7 +23,7 @@ const projects = [
   },
   {
     name: "Juristimo",
-    description: "Website for a Finnish law practice.",
+    description: "Personal site for a Finnish lawyer and entrepreneur.",
     status: "Live",
     href: "https://juristimo.com",
   },
@@ -49,7 +49,7 @@ export default function Projects() {
           const cells = (
             <>
               <span className="project-name">
-                {p.href ? `${p.name} ↗` : p.name}
+                {p.href ? `${p.name}\u00a0↗` : p.name}
               </span>
               <span className="project-desc">{p.description}</span>
               <span className="project-status">{p.status}</span>

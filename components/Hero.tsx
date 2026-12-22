@@ -1,4 +1,4 @@
-import Monolith from "@/components/Monolith";
+import Sea from "@/components/Sea";
 
 const links = [
   { label: "About", href: "#about" },
@@ -11,7 +11,7 @@ const links = [
 export default function Hero() {
   return (
     <section id="top" className="hero">
-      <Monolith />
+      <Sea />
       <div className="hero-fade" aria-hidden="true" />
       <header className="wrap hero-header">
         <a href="#top" className="hero-home">
