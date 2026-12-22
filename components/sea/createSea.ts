@@ -67,9 +67,9 @@ function letterShapes() {
 }
 
 /** Fan of rings in front of the camera: dense nearby, sparse at the horizon. */
-function waterGeometry(lowPower: boolean) {
-  const growth = lowPower ? 1.03 : 1.016;
-  const sectors = lowPower ? 170 : 330;
+function waterGeometry(detail: "full" | "phone" | "low") {
+  const growth = { full: 1.016, phone: 1.02, low: 1.03 }[detail];
+  const sectors = { full: 330, phone: 260, low: 170 }[detail];
   const half = THREE.MathUtils.degToRad(60);
   const radii: number[] = [];
   for (let r = 1.5; r < 5200; r *= growth) radii.push(r);
@@ -131,9 +131,10 @@ type Floater = {
 export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandle {
   const host = canvas.parentElement as HTMLElement;
   const hero = document.getElementById("top") ?? host;
-  const lowPower =
-    window.matchMedia("(pointer: coarse)").matches ||
-    (navigator.hardwareConcurrency ?? 8) <= 4;
+  // Phones and tablets have small, dense screens and capable GPUs, so they get
+  // their own budget. An old laptop has neither, and stays on the lightest one.
+  const touch = window.matchMedia("(pointer: coarse)").matches;
+  const lowPower = !touch && (navigator.hardwareConcurrency ?? 8) <= 4;
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
@@ -155,8 +156,18 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     throw new Error("Floating-point render targets are not supported");
   }
 
-  const maxDpr = lowPower ? 1.25 : 1.5;
-  let quality = 1;
+  // How many pixels to draw per CSS pixel. A phone packs three into the space
+  // a monitor gives one, so it needs more to look sharp and can afford it on
+  // a small screen; the pixel budget keeps tablets from drawing far more.
+  const TOUCH_PIXELS = 1.6e6;
+  const maxDpr = (w: number, h: number) => {
+    if (touch) return THREE.MathUtils.clamp(Math.sqrt(TOUCH_PIXELS / (w * h)), 1.25, 2);
+    return lowPower ? 1.25 : 1.5;
+  };
+  // Steps down for machines that cannot keep up. Touch screens start higher,
+  // so they have one more step, back to where a weak phone runs smoothly.
+  const QUALITY = touch ? [1, 0.75, 0.55, 0.4] : [1, 0.75, 0.55];
+  let level = 0;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(36, 1, 0.5, 30000);
@@ -246,7 +257,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   addLetter(shapes.l, 0, shapes.lMax, jW + gap);
 
   // ----- Ripple simulation -----
-  const simRes = lowPower ? 256 : 512;
+  const simRes = lowPower || touch ? 256 : 512;
   const makeSimTarget = () =>
     new THREE.WebGLRenderTarget(simRes, simRes, {
       type: THREE.HalfFloatType,
@@ -418,7 +429,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   };
 
   const water = new THREE.Mesh(
-    waterGeometry(lowPower),
+    waterGeometry(touch ? "phone" : lowPower ? "low" : "full"),
     new THREE.ShaderMaterial({
       vertexShader: waterVertex,
       fragmentShader: waterFragment,
@@ -472,7 +483,7 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   const applySize = () => {
     const limit = Math.min(renderer.capabilities.maxTextureSize, 8192);
     const dpr = Math.min(
-      Math.min(window.devicePixelRatio || 1, maxDpr) * quality,
+      Math.min(window.devicePixelRatio || 1, maxDpr(width, height)) * QUALITY[level],
       limit / width,
       limit / height
     );
@@ -744,7 +755,10 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
   let lost = false;
   let ready = false;
   let slow = 0;
-  let fast = 0;
+  let judged = 0;
+  let elapsed = 0;
+  let before = 0; // mean frame time that led to the last step down
+  let settled = false;
 
   let frames = 0;
   const frame = (now: number) => {
@@ -765,16 +779,27 @@ export function createSea(canvas: HTMLCanvasElement, opts: SeaOptions): SeaHandl
     // Trade resolution for smoothness on machines that cannot keep up.
     // Only after a settling period, and only on a sustained shortfall, since
     // changing resolution reallocates every buffer and is itself a hitch.
-    if (frames > 150) {
+    if (!settled && frames > 150) {
       if (real > 26) slow++;
-      else fast++;
-      if (slow + fast >= 120) {
-        if (slow > 80 && quality > 0.55) {
-          quality = quality > 0.8 ? 0.75 : 0.55;
+      elapsed += real;
+      judged++;
+      if (judged >= 120) {
+        const mean = elapsed / judged;
+        if (before && mean < 36 && mean > before * 0.92) {
+          // Fewer pixels did not help: the browser itself holds the page at
+          // 30 frames a second, as phones do to save battery. Take them back.
+          level--;
+          settled = true;
+          applySize();
+        } else if (slow > 80 && level < QUALITY.length - 1) {
+          before = mean;
+          level++;
           applySize();
           frames = 60; // settle again before judging the new size
+        } else {
+          before = 0;
         }
-        slow = fast = 0;
+        slow = judged = elapsed = 0;
       }
     }
     schedule();
