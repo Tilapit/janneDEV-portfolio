@@ -524,3 +524,49 @@ a {
 .case-tech {
   margin-block: 48px 32px;
 }
+
+.case-shot {
+  padding-bottom: clamp(80px, 10vw, 140px);
+}
+
+.case-shot img,
+.case-phones img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.case-phones {
+  margin-top: 64px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 48px;
+}
+
+.case-phones figure {
+  flex: 0 1 320px;
+  margin: 0;
+}
+
+.case-phones img {
+  border-radius: 20px;
+}
+
+.case-phones figcaption {
+  margin-top: 16px;
+  font-size: 17px;
+  color: var(--text-3);
+}
+
+@media (max-width: 699px) {
+  .case-shot img {
+    max-width: 320px;
+    border-radius: 20px;
+  }
+
+  .case-phone-answer {
+    display: none;
+  }
+}

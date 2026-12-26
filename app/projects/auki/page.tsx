@@ -9,6 +9,12 @@ const title = "Auki · Janne Lappi";
 const description =
   "Auki finds the nearest open pharmacy, shows the walking time and says if you'll get there before it closes.";
 
+const shareImage = {
+  url: "/images/auki/share.jpg",
+  width: 1200,
+  height: 630,
+};
+
 export const metadata: Metadata = {
   title,
   description,
@@ -20,9 +26,18 @@ export const metadata: Metadata = {
     description,
     type: "article",
     locale: "en_GB",
+    images: [shareImage],
   },
-  twitter: { card: "summary", title, description },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+    images: [shareImage.url],
+  },
 };
+
+const answerAlt =
+  "Auki in Riga at 16:38. The nearest open pharmacy is Apotheka, 5 minutes on foot. Arrive 16:43, closes 17:00, 17 minutes to spare.";
 
 const features = [
   {
@@ -133,6 +148,23 @@ export default function AukiPage() {
         <CaseLinks />
       </div>
 
+      <div className="wrap case-shot">
+        <picture>
+          <source
+            media="(max-width: 699px)"
+            srcSet="/images/auki/answer-phone.webp"
+            width={780}
+            height={1688}
+          />
+          <img
+            src="/images/auki/answer-wide.webp"
+            width={2400}
+            height={1500}
+            alt={answerAlt}
+          />
+        </picture>
+      </div>
+
       <Section id="why" label="Why I built it">
         <div className="about">
           <p className="about-lead">
@@ -153,6 +185,29 @@ export default function AukiPage() {
         <p className="case-note">
           Works in Finnish and English, light and dark, phone and desktop.
         </p>
+        <div className="case-phones">
+          {/* Phones already see this one at the top of the page. */}
+          <figure className="case-phone-answer">
+            <img
+              src="/images/auki/answer-phone.webp"
+              width={780}
+              height={1688}
+              loading="lazy"
+              alt={answerAlt}
+            />
+            <figcaption>The answer: when you arrive, when it closes</figcaption>
+          </figure>
+          <figure>
+            <img
+              src="/images/auki/counter-card.webp"
+              width={780}
+              height={1688}
+              loading="lazy"
+              alt="The counter card in Latvian, with the same text in English under it."
+            />
+            <figcaption>The counter card, here in Latvian</figcaption>
+          </figure>
+        </div>
       </Section>
 
       <Section id="how" label="How it works">
