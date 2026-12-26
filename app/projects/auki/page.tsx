@@ -53,7 +53,7 @@ const features = [
 
 const numbers = [
   { value: "~122,000", text: "pharmacies in 31 countries: the EU, the EEA and Switzerland" },
-  { value: "44%", text: "have opening hours in OpenStreetMap. Of those, 99.9% can be read" },
+  { value: "~44%", text: "have opening hours in OpenStreetMap. Of those, 99.9% can be read" },
   { value: "2.6 s", text: "to the first result on a slow phone connection" },
   { value: "~750", text: "unit tests on the web app" },
 ];
