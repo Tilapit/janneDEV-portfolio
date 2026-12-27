@@ -37,7 +37,7 @@ const roles: Role[] = [
     title: "Lead Organizer",
     org: "VES San Francisco trip",
     description:
-      "Led the planning of a ten-day Bay Area trip for 12 people, on a budget of about €18k. The group contacted 340+ people, mostly cold, and had around 30 meetings in one week.",
+      "Organized a ten-day Bay Area trip for 12 people, on a budget of about €18k. The group contacted 340+ people, mostly cold, and had around 30 meetings in one week.",
     page: "/experience/ves-san-francisco",
   },
   {

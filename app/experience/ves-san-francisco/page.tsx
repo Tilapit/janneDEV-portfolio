@@ -5,7 +5,7 @@ import Section from "@/components/Section";
 
 const title = "VES San Francisco trip · Janne Lappi";
 const description =
-  "A ten-day Bay Area trip for 12 people from Vaasa Entrepreneurship Society: 340+ people contacted, around 30 meetings in one week.";
+  "I organized a ten-day Bay Area trip for 12 people from Vaasa Entrepreneurship Society: 340+ people contacted, around 30 meetings in one week.";
 
 const shareImage = {
   url: "/images/sea/poster-wide.jpg",
@@ -55,7 +55,7 @@ const work = [
   },
   {
     name: "Outreach meetings",
-    text: "Led biweekly meetings on outreach before the trip.",
+    text: "Led meetings on outreach every two weeks before the trip.",
   },
   {
     name: "Cold outreach",
@@ -83,13 +83,13 @@ export default function VesSanFranciscoPage() {
       <div className="wrap case-head">
         <h1>San Francisco</h1>
         <p className="case-lead">
-          A ten-day trip for 12 people from VES, a student-run entrepreneurship
-          society in Finland.
+          I organized a ten-day trip for 12 people from VES, a student-run
+          entrepreneurship society in Finland.
         </p>
         <p>
           The goal was to meet founders, investors and operators in the Bay Area
           and see how companies there get built. I was also on the 2025 trip,
-          and led the planning for this one.
+          and this time I was the lead organizer.
         </p>
       </div>
 
