@@ -1,6 +1,16 @@
+import Link from "next/link";
 import Section from "@/components/Section";
 
-const roles = [
+type Role = {
+  date: string;
+  title: string;
+  org: string;
+  description: string;
+  /** A page about it on this site. */
+  page?: string;
+};
+
+const roles: Role[] = [
   {
     date: "Sep 2026 – Now",
     title: "Product Development",
@@ -21,6 +31,14 @@ const roles = [
     org: "VES, Vaasa Entrepreneurship Society",
     description:
       "Running the society's finances and fundraising. Grew the annual budget by over 20%, to nearly €70k.",
+  },
+  {
+    date: "Dec 2026",
+    title: "Lead Organizer",
+    org: "VES San Francisco trip",
+    description:
+      "Organized a ten-day Bay Area trip for 12 people, on a budget of about €18k. The group contacted 340+ people, mostly cold, and had around 30 meetings in one week.",
+    page: "/experience/ves-san-francisco",
   },
   {
     date: "Nov 2026",
@@ -85,6 +103,15 @@ export default function Experience() {
                   <span className="muted"> · {r.org}</span>
                 </span>
                 <span className="role-desc">{r.description}</span>
+                {r.page && (
+                  <Link
+                    href={r.page}
+                    className="ul role-link"
+                    aria-label={`Read more about the ${r.org}`}
+                  >
+                    Read more →
+                  </Link>
+                )}
               </div>
             </div>
           ))}

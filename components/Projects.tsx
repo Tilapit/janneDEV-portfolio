@@ -13,6 +13,13 @@ type Project = {
 
 const projects: Project[] = [
   {
+    name: "Konteksti",
+    description:
+      "Records, transcribes and summarises meetings on your own Mac, next to your calendar, notes and exercise. I also trained my own Finnish speech recognition models for it.",
+    status: "Personal use",
+    page: "/projects/konteksti",
+  },
+  {
     name: "Auki",
     description:
       "Finds the nearest open pharmacy in 31 European countries and says if you'll get there before it closes. Web and iOS app.",
