@@ -569,10 +569,94 @@ a {
   color: var(--text-3);
 }
 
+/* Screenshots that come with the phone's own round corners. */
+.case-round img {
+  border-radius: 11.6% / 5.4%;
+}
+
+.case-wide {
+  margin: 64px 0 0;
+}
+
+.case-wide img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.case-wide figcaption {
+  margin-top: 16px;
+  font-size: 17px;
+  color: var(--text-3);
+}
+
+.case-table {
+  width: 100%;
+  margin-top: 56px;
+  border-collapse: collapse;
+}
+
+.case-table caption {
+  padding-bottom: 16px;
+  text-align: left;
+  font-size: 17px;
+  color: var(--text-3);
+}
+
+.case-table th,
+.case-table td {
+  padding: 18px 12px;
+  border-block: 1px solid var(--line);
+  text-align: right;
+  vertical-align: bottom;
+  font-weight: 500;
+}
+
+.case-table :is(th, td):first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.case-table :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.case-table thead th {
+  font-size: 17px;
+  color: var(--text-3);
+}
+
+.case-table td {
+  font-size: clamp(22px, 3vw, 36px);
+  letter-spacing: -0.02em;
+}
+
+.case-credit {
+  margin: 48px 0 0;
+  max-width: 720px;
+  font-size: 16px;
+  color: var(--text-3);
+}
+
 @media (max-width: 699px) {
   .case-shot img {
     max-width: 320px;
     border-radius: 20px;
+  }
+
+  .case-round-small img {
+    border-radius: 11.6% / 5.4%;
+  }
+
+  .case-table th,
+  .case-table td {
+    padding-inline: 6px;
+  }
+
+  .case-table thead th {
+    font-size: 16px;
   }
 
   .case-phone-answer {
