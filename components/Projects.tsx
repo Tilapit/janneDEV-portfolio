@@ -1,6 +1,24 @@
+import Link from "next/link";
 import Section from "@/components/Section";
 
-const projects = [
+type Project = {
+  name: string;
+  description: string;
+  status: string;
+  /** The project's own site or repository. */
+  href?: string;
+  /** A page about the project on this site; wins over href. */
+  page?: string;
+};
+
+const projects: Project[] = [
+  {
+    name: "Auki",
+    description:
+      "Finds the nearest open pharmacy in 31 European countries and says if you'll get there before it closes. Web and iOS app.",
+    status: "Live",
+    page: "/projects/auki",
+  },
   {
     name: "mindy.fi",
     description:
@@ -49,7 +67,11 @@ export default function Projects() {
           const cells = (
             <>
               <span className="project-name">
-                {p.href ? `${p.name}\u00a0↗` : p.name}
+                {p.page
+                  ? `${p.name}\u00a0→`
+                  : p.href
+                    ? `${p.name}\u00a0↗`
+                    : p.name}
               </span>
               <span className="project-desc">{p.description}</span>
               <span className="project-status">{p.status}</span>
@@ -58,7 +80,11 @@ export default function Projects() {
           // role="listitem" lives on a wrapper so links keep their link role.
           return (
             <div key={p.name} className="row-item" role="listitem">
-              {p.href ? (
+              {p.page ? (
+                <Link href={p.page} className="row">
+                  {cells}
+                </Link>
+              ) : p.href ? (
                 <a
                   href={p.href}
                   target="_blank"
