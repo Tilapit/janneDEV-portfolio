@@ -109,10 +109,6 @@ const decisions = [
     name: "Gentle by design",
     text: "No red, no broken streaks and no guilt in notifications.",
   },
-  {
-    name: "Respecting API terms",
-    text: "Oura's terms forbid giving its data to AI models, so the ring's readings are not given to any model.",
-  },
 ];
 
 const tech = [
@@ -165,10 +161,10 @@ export default function KontekstiPage() {
             height={1688}
           />
           <img
-            src="/images/konteksti/meeting-wide.webp"
-            width={1920}
-            height={1290}
-            alt="Konteksti on a Mac and iPhone, in Finnish, with a winter fell in the background."
+            src="/images/konteksti/exercise-wide.webp"
+            width={1816}
+            height={1504}
+            alt="Konteksti in Finnish, over a winter fell at dusk, with the day and the week drawn as arcs and hills."
           />
         </picture>
       </div>
@@ -222,6 +218,16 @@ export default function KontekstiPage() {
 
       <Section id="what" label="What it does">
         <Rows items={features} />
+        <figure className="case-wide">
+          <img
+            src="/images/konteksti/meeting-wide.webp"
+            width={1920}
+            height={1290}
+            loading="lazy"
+            alt="A meeting summary: decisions with timestamps, a quote from the transcript under one of them, and a player."
+          />
+          <figcaption>A summary, with the source under a line</figcaption>
+        </figure>
         <figure className="case-wide">
           <img
             src="/images/konteksti/recording-wide.webp"
@@ -312,7 +318,7 @@ export default function KontekstiPage() {
           <Rows items={tech} />
         </div>
         <p className="case-credit">
-          The content in the screenshots is made up. Background photo:
+          The meetings and people in the screenshots are made up. Background photo:
           Pallastunturi by Simo Räsänen (Ximonic),{" "}
           <a
             href="https://commons.wikimedia.org/wiki/User:Ximonic"
