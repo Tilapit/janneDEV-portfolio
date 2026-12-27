@@ -172,10 +172,10 @@ export default function AukiPage() {
             prescription works there or what to say at the counter.
           </p>
           <p>
-            In November 2026 I was one of three people travelling around Europe
-            to test whether Finnish prescriptions work in local pharmacies. The
-            answer often depended on the country, the city or even the person at
-            the counter.
+            In November 2026 three of us travelled around Europe, each alone and
+            in our own countries, to test whether Finnish prescriptions work in
+            local pharmacies. The answer often depended on the country, the city
+            or even the person at the counter.
           </p>
         </div>
       </Section>
