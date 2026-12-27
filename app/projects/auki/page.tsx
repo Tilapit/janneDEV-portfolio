@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import Rows from "@/components/Rows";
 import Section from "@/components/Section";
 
 const webUrl = "https://auki.vercel.app";
@@ -95,19 +96,6 @@ const tech = [
   },
   { name: "iOS", text: "SwiftUI, Apple Maps" },
 ];
-
-function Rows({ items }: { items: { name: string; text: string }[] }) {
-  return (
-    <dl className="list case-rows">
-      {items.map((i) => (
-        <div key={i.name} className="row">
-          <dt>{i.name}</dt>
-          <dd>{i.text}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
 
 function CaseLinks() {
   return (
